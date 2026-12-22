@@ -448,6 +448,26 @@ bool PegasusPPBADV3::getStepperData()
     return false;
 }
 
+bool PegasusPPBADV3::getAutoDewData()
+{
+    char res[PEGASUS_LEN] = {0};
+    if (sendCommand("PD", res))
+    {
+        std::vector<std::string> result = split(res, ":");
+        if (result.size() < 2)
+        {
+            return true;  // AutoDew data may not always be available
+        }
+
+        if (result == lastAutoDewData)
+            return true;
+
+        lastAutoDewData = result;
+        return true;
+    }
+    return false;
+}
+
 bool PegasusPPBADV3::getUSBStatus()
 {
     char res[PEGASUS_LEN] = {0};
@@ -565,7 +585,7 @@ bool PegasusPPBADV3::SetPowerPort(size_t port, bool enabled)
 
 bool PegasusPPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
 {
-    int percent = static_cast<int>(dutyCycle * 100.0);
+    int percent = static_cast<int>(dutyCycle);
     return setDewDutyCycle(port + 1, enabled ? percent : 0);
 }
 
@@ -640,7 +660,11 @@ IPState PegasusPPBADV3::MoveAbsFocuser(uint32_t targetTicks)
 IPState PegasusPPBADV3::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 {
     char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
-    snprintf(cmd, PEGASUS_LEN, "SG:%c%u", dir == FOCUS_INWARD ? '-' : '+', ticks);
+
+    // The device does not echo a leading positive sign in its result.
+    bool inward = dir == FOCUS_INWARD;
+    snprintf(cmd, PEGASUS_LEN, inward ? "SG:-%u" : "SG:%u", ticks);
+
     if (sendCommand(cmd, res))
     {
         return (!strcmp(res, cmd) ? IPS_BUSY : IPS_ALERT);
@@ -1036,8 +1060,8 @@ bool PegasusPPBADV3::initProperties()
 
     addAuxControls();
 
-    char name[16];
-    char label[16];
+    char name[32];
+    char label[32];
 
     // Reboot
     RebootSP[0].fill("REBOOT", "Reboot Device", ISS_OFF);
@@ -1064,7 +1088,7 @@ bool PegasusPPBADV3::initProperties()
     AutoDewAggNP.fill(getDeviceName(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
     // Auto Dew Aggressiveness per Port
-    for (int i=0; i<POWER_PORT_COUNT; ++i)
+    for (int i=0; i<DEW_HEATER_COUNT; ++i)
     {
         snprintf(name, sizeof(name), "AUTO_DEW_AGG_%d", i+1);
         snprintf(label, sizeof(label), "Port %d (1-10)", i+1);

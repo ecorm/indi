@@ -54,7 +54,7 @@ SET(pegasus_ppbadv3_SRC
 
 add_executable(indi_pegasus_ppbadv3 ${pegasus_ppbadv3_SRC})
 target_link_libraries(indi_pegasus_ppbadv3 indidriver)
-install(TARGETS indi_pegasus_ppba RUNTIME DESTINATION bin)
+install(TARGETS indi_pegasus_ppbadv3 RUNTIME DESTINATION bin)
 
 # ########## Pegasus Saddle Power Box  Driver ###############
 SET(pegasus_spb_SRC

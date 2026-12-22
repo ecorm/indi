@@ -1,7 +1,7 @@
 /*******************************************************************************
   Copyright(c) 2026 Jasem Mutlaq. All rights reserved.
 
-  Pegasus Ultimate Power Box V3 Driver.
+  Pegasus Power Box Advance Gen 3 Driver.
 
   This program is free software; you can redistribute it and/or modify it
   under the terms of the GNU General Public License as published by the Free
@@ -90,6 +90,7 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         bool getSensorData();
         bool getPowerData();
         bool getStepperData();
+        bool getAutoDewData();
         bool getUSBStatus();
         bool getInputVoltageCurrentData();
         bool getEnvironmentalData();
