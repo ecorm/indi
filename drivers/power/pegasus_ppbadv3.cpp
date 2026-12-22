@@ -33,7 +33,14 @@
 #include <sys/ioctl.h>
 #include <math.h>
 
-static constexpr const int PEGASUS_LEN = 128;
+namespace
+{
+
+constexpr const int PEGASUS_LEN = 128;
+
+
+} // anonymous namespace
+
 
 // We declare an auto pointer to PegasusPPBADV3.
 static std::unique_ptr<PegasusPPBADV3> ppbadv3(new PegasusPPBADV3());
@@ -45,15 +52,15 @@ PegasusPPBADV3::PegasusPPBADV3() : INDI::DefaultDevice(),
 {
     setVersion(1, 0);
 
-    lastSensorData.reserve(25);
+    lastSensorData.reserve(8);
     lastPowerData.reserve(5);
-    lastStepperData.reserve(6);
-    lastAutoDewData.reserve(4);
+    lastStepperData.reserve(8);
+    lastAutoDewData.reserve(3);
 }
 
 const char * PegasusPPBADV3::getDefaultName()
 {
-    return "Pegasus UPB3";
+    return "Pegasus PPBADV3";
 }
 
 //////////////////////////////////////////////////////////////////////
@@ -69,7 +76,7 @@ bool PegasusPPBADV3::Handshake()
 
     if (isSimulation())
     {
-        snprintf(response, PEGASUS_LEN, "UPBv3:1.0");
+        snprintf(response, PEGASUS_LEN, "PPBADV3_A1B2C3_A");
         nbytes_read = 10;
     }
     else
@@ -86,16 +93,15 @@ bool PegasusPPBADV3::Handshake()
             return false;
         }
 
-        // Try first with stopChar as the stop character
-        if ( (tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, stopChar, 1, &nbytes_read)) != TTY_OK)
+        // Try first with carriage return as the stop character
+        if ( (tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, '\r', 1, &nbytes_read)) != TTY_OK)
         {
-            // Try 0xA as the stop character
+            // Try newline as the stop character
             if (tty_rc == TTY_OVERFLOW || tty_rc == TTY_TIME_OUT)
             {
                 tcflush(PortFD, TCIOFLUSH);
                 tty_write_string(PortFD, command, &nbytes_written);
-                stopChar = 0xA;
-                tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, stopChar, 1, &nbytes_read);
+                tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, '\n', 1, &nbytes_read);
             }
 
             if (tty_rc != TTY_OK)
@@ -115,10 +121,10 @@ bool PegasusPPBADV3::Handshake()
 
     setupComplete = false;
 
-    // Check for UPBv3 identification
-    if (strstr(response, "UPBv3") == nullptr)
+    // Check for PPBADV3 identification
+    if (strstr(response, "PPBADV3") == nullptr)
     {
-        LOG_ERROR("Device not recognized as UPBv3. Please check connection.");
+        LOG_ERROR("Device not recognized as PPBAv3. Please check connection.");
         return false;
     }
 
@@ -153,7 +159,7 @@ bool PegasusPPBADV3::setPowerLEDEnabled(bool enabled)
 bool PegasusPPBADV3::setBoostVoltage(uint8_t voltage)
 {
     char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
-    snprintf(cmd, PEGASUS_LEN, "PB:%d", voltage);
+    snprintf(cmd, PEGASUS_LEN, "PJ:%d", voltage);
     if (sendCommand(cmd, res))
     {
         return (!strcmp(res, cmd));
@@ -164,7 +170,7 @@ bool PegasusPPBADV3::setBoostVoltage(uint8_t voltage)
 bool PegasusPPBADV3::setBoostEnabled(bool enabled)
 {
     char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
-    snprintf(cmd, PEGASUS_LEN, "PB:%d", enabled ? 1 : 0);
+    snprintf(cmd, PEGASUS_LEN, "PJ:%d", enabled ? 1 : 0);
     if (sendCommand(cmd, res))
     {
         return (!strcmp(res, cmd));
@@ -174,20 +180,10 @@ bool PegasusPPBADV3::setBoostEnabled(bool enabled)
 
 bool PegasusPPBADV3::setAutoDewEnabled(uint8_t port, bool enabled)
 {
-    // Per-port autodew: ADW command takes 3 boolean values
+    // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
     char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
 
-    // Get current states
-    bool dew1 = (PI::AutoDewSP.size() > 0 && PI::AutoDewSP[0].getState() == ISS_ON);
-    bool dew2 = (PI::AutoDewSP.size() > 1 && PI::AutoDewSP[1].getState() == ISS_ON);
-    bool dew3 = (PI::AutoDewSP.size() > 2 && PI::AutoDewSP[2].getState() == ISS_ON);
-
-    // Update the specific port
-    if (port == 1) dew1 = enabled;
-    else if (port == 2) dew2 = enabled;
-    else if (port == 3) dew3 = enabled;
-
-    snprintf(cmd, PEGASUS_LEN, "ADW:%d:%d:%d", dew1 ? 1 : 0, dew2 ? 1 : 0, dew3 ? 1 : 0);
+    snprintf(cmd, PEGASUS_LEN, "ADW%d:%d", port, enabled ? 1 : 0);
     if (sendCommand(cmd, res))
     {
         return (!strcmp(res, cmd));
@@ -272,10 +268,16 @@ bool PegasusPPBADV3::setFocuserHoldTorque(bool enabled)
     return false;
 }
 
-bool PegasusPPBADV3::setPowerOnBoot()
+bool PegasusPPBADV3::setPowerOnBoot(ISState * states, int n)
 {
     char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
-    snprintf(cmd, PEGASUS_LEN, "PS");  // Store current power port states
+    // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
+    int p1 = n >= 1 ? states[0] : 1;
+    int p2 = n >= 2 ? states[1] : 1;
+    int p3 = n >= 3 ? states[2] : 1;
+    int p4 = n >= 4 ? states[3] : 1;
+    int boost = n >= 5 ? states[4] : 1;
+    snprintf(cmd, PEGASUS_LEN, "PS:1%d%d%d%d%d", p1, p2, p3, p4, boost);
     if (sendCommand(cmd, res))
     {
         return true;
@@ -317,11 +319,11 @@ bool PegasusPPBADV3::getSensorData()
     if (sendCommand("PA", res))
     {
         std::vector<std::string> result = split(res, ":");
-        // PA response format: PA:P1:P2:P3:P4:P5:P6:D1:D2:D3:Buck:Boost:Relay
-        // Total: 13 fields (PA + 12 values)
-        if (result.size() < 13)
+        // PA response format: <P1>:<P2>:<P3>:<P4>:<Dew1>:<Dew2>:<Boost>
+        // Total: 8 fields (PA + 7 values)
+        if (result.size() < 8)
         {
-            LOGF_WARN("Received wrong number (%i) of sensor data (%s). Expected 13.", result.size(), res);
+            LOGF_WARN("Received wrong number (%i) of sensor data (%s).", result.size(), res);
             return false;
         }
 
@@ -329,27 +331,26 @@ bool PegasusPPBADV3::getSensorData()
             return true;
 
         // Parse PA response (Power Aggregate Report)
-        // Fields: [0]=PA, [1-6]=Power ports PWM, [7-9]=Dew PWM, [10]=Buck, [11]=Boost, [12]=Relay
+        // Fields: [0]=PA, [1-4]=Power ports PWM, [5-6]=Dew PWM, [7]=Boost
 
-        // Update Power ports (P1-P6) - UPBv3 has fixed 6 power ports
+        // Update Power ports (P1-P4) - PPBAv3 has 4 fixed power ports
         PI::PowerChannelsSP[0].setState((std::stoi(result[1]) > 0) ? ISS_ON : ISS_OFF);
         PI::PowerChannelsSP[1].setState((std::stoi(result[2]) > 0) ? ISS_ON : ISS_OFF);
         PI::PowerChannelsSP[2].setState((std::stoi(result[3]) > 0) ? ISS_ON : ISS_OFF);
         PI::PowerChannelsSP[3].setState((std::stoi(result[4]) > 0) ? ISS_ON : ISS_OFF);
-        PI::PowerChannelsSP[4].setState((std::stoi(result[5]) > 0) ? ISS_ON : ISS_OFF);
-        PI::PowerChannelsSP[5].setState((std::stoi(result[6]) > 0) ? ISS_ON : ISS_OFF);
-        if (sensorUpdated(result, 1, 6))
+        if (sensorUpdated(result, 1, 4))
             PI::PowerChannelsSP.apply();
 
-        // Update Dew heaters (D1-D3) - UPBv3 has fixed 3 dew heaters, PWM values 0-100
-        PI::DewChannelDutyCycleNP[0].setValue(std::stod(result[7]));
-        PI::DewChannelDutyCycleNP[1].setValue(std::stod(result[8]));
-        PI::DewChannelDutyCycleNP[2].setValue(std::stod(result[9]));
-        if (sensorUpdated(result, 7, 9))
+        // Update Dew heaters (D1-D2) - PPBAv3 has 2 fixed dew heaters, PWM values 0-100
+        PI::DewChannelDutyCycleNP[0].setValue(std::stod(result[5]));
+        PI::DewChannelDutyCycleNP[1].setValue(std::stod(result[6]));
+        if (sensorUpdated(result, 5, 6))
             PI::DewChannelDutyCycleNP.apply();
 
-        // Update Buck/Boost status (indices 10, 11)
-        // TODO
+        // Update Buck/Boost status (index 7)
+        PI::VariableChannelsSP[0].setState((std::stoi(result[7]) > 0) ? ISS_ON : ISS_OFF);
+        if (sensorUpdated(result, 7, 7))
+            PI::VariableChannelsSP.apply();
 
         lastSensorData = result;
         return true;
@@ -363,7 +364,8 @@ bool PegasusPPBADV3::getPowerData()
     if (sendCommand("PC", res))
     {
         std::vector<std::string> result = split(res, ":");
-        if (result.size() < 3)
+        // PC response format: PC:<avgAmps>:<ampHours>:<wattHours>:<uptimeSeconds>
+        if (result.size() < 4) // TODO: Fix off-by-one bug in UPB3 driver
         {
             LOGF_WARN("Received wrong number (%i) of power data (%s). Retrying...", result.size(), res);
             return false;
@@ -396,7 +398,9 @@ bool PegasusPPBADV3::getStepperData()
     if (sendCommand("SA", res))
     {
         std::vector<std::string> result = split(res, ":");
-        if (result.size() < 5)
+        // SA response format:
+        // SA:<position>:<isRunning>:<dir>:<maxSpeed>:<microsteps>:<rmsCurrent_mA>:<ihold>
+        if (result.size() < 4)
         {
             LOGF_WARN("Received wrong number (%i) of stepper data (%s). Retrying...", result.size(), res);
             return false;
@@ -406,7 +410,7 @@ bool PegasusPPBADV3::getStepperData()
             return true;
 
         FocusAbsPosNP[0].setValue(std::stoi(result[1]));
-        focusMotorRunning = (std::stoi(result[2]) == 1);
+        focusMotorRunning = (std::stoi(result[2]) != 0);
 
         if (FocusAbsPosNP.getState() == IPS_BUSY && focusMotorRunning == false)
         {
@@ -430,42 +434,22 @@ bool PegasusPPBADV3::getStepperData()
     return false;
 }
 
-bool PegasusPPBADV3::getAutoDewData()
-{
-    char res[PEGASUS_LEN] = {0};
-    if (sendCommand("PD", res))
-    {
-        std::vector<std::string> result = split(res, ":");
-        if (result.size() < 2)
-        {
-            return true;  // AutoDew data may not always be available
-        }
-
-        if (result == lastAutoDewData)
-            return true;
-
-        lastAutoDewData = result;
-        return true;
-    }
-    return false;
-}
-
 bool PegasusPPBADV3::getUSBStatus()
 {
     char res[PEGASUS_LEN] = {0};
     if (sendCommand("UA", res))
     {
         std::vector<std::string> result = split(res, ":");
-        // UA response format: UA:USB1:USB2:USB3:USB4:USB5:USB6:USB7:USB8
-        // Total: 9 fields (UA + 8 USB port statuses)
-        if (result.size() < 9)
+        // UA response format: UA:USB1:USB2:USB3:USB4:USB5:USB6
+        // Total: 7 fields (UA + 6 USB port statuses)
+        if (result.size() < 7)
         {
             return true;  // USB data may not always be available
         }
 
         // Update USB port statuses (0 = off, 1 = on)
         bool changed = false;
-        for (size_t i = 0; i < 8 && i < PI::USBPortSP.size(); i++)
+        for (size_t i = 0; i < 6 && i < PI::USBPortSP.size(); i++)
         {
             auto newState = (std::stoi(result[i + 1]) == 1) ? ISS_ON : ISS_OFF;
             if (PI::USBPortSP[i].getState() != newState)
@@ -489,7 +473,7 @@ bool PegasusPPBADV3::getInputVoltageCurrentData()
     if (sendCommand("VR", res))
     {
         std::vector<std::string> result = split(res, ":");
-        // VR response format: VR:<voltage>:<current>
+        // VR response format: VR:<volts>:<amps>:<powerW>
         if (result.size() < 3)
         {
             return true;  // VR data may not always be available
@@ -500,6 +484,8 @@ bool PegasusPPBADV3::getInputVoltageCurrentData()
             return true;
 
         // Update PowerSensorsNP from PowerInterface
+        // The power read from the device is in integer format, so let's instead
+        // calculate it using the P=VI formula so that we have greater precision.
         double voltage = std::stod(result[1]);
         double current = std::stod(result[2]);
         double power = voltage * current;
@@ -522,8 +508,8 @@ bool PegasusPPBADV3::getEnvironmentalData()
     if (sendCommand("ES", res))
     {
         std::vector<std::string> result = split(res, ":");
-        // ES response format: ES:<temp>:<humidity>:<dewpoint>:<flag>
-        if (result.size() < 4)
+        // ES response format: ES:<temp>:<humidity>:<dewpoint>:<sensor ok>
+        if (result.size() < 5)
         {
             return true;  // ES data may not always be available
         }
@@ -532,15 +518,19 @@ bool PegasusPPBADV3::getEnvironmentalData()
         if (result == lastESData)
             return true;
 
-        // Update Weather parameters
-        setParameterValue("WEATHER_TEMPERATURE", std::stod(result[1]));
-        setParameterValue("WEATHER_HUMIDITY", std::stod(result[2]));
-        setParameterValue("WEATHER_DEWPOINT", std::stod(result[3]));
+        bool isSensorOk = std::stod(result[4]);
+        if (isSensorOk)
+        {
+            // Update Weather parameters
+            WI::setParameterValue("WEATHER_TEMPERATURE", std::stod(result[1]));
+            WI::setParameterValue("WEATHER_HUMIDITY", std::stod(result[2]));
+            WI::setParameterValue("WEATHER_DEWPOINT", std::stod(result[3]));
 
-        if (WI::syncCriticalParameters())
-            WI::critialParametersLP.apply();
+            if (WI::syncCriticalParameters())
+                WI::critialParametersLP.apply();
+        }
 
-        WI::ParametersNP.setState(IPS_OK);
+        WI::ParametersNP.setState(isSensorOk ? IPS_OK : IPS_ALERT);
         WI::ParametersNP.apply();
 
         lastESData = result;
@@ -554,14 +544,14 @@ bool PegasusPPBADV3::getEnvironmentalData()
 //////////////////////////////////////////////////////////////////////
 bool PegasusPPBADV3::SetPowerPort(size_t port, bool enabled)
 {
-    // Port numbers are 0-based in interface, device expects 1-based (P1-P6)
+    // Port numbers are 0-based in interface, device expects 1-based (P1-P4)
     // Set to 100% PWM if enabled, 0% if disabled
     return setPowerEnabled(port + 1, enabled ? 100 : 0);
 }
 
 bool PegasusPPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
 {
-    // Dew ports are D1-D3, convert duty cycle (0-100%) to 0-255 PWM
+    // Dew ports are D1-D2, convert duty cycle (0-100%) to 0-255 PWM
     auto pwmValue = static_cast<uint8_t>(dutyCycle / 100.0 * 255.0);
     return setDewPWM(port + 1, enabled ? pwmValue : 0);
 }
@@ -590,11 +580,13 @@ bool PegasusPPBADV3::SetAutoDewEnabled(size_t port, bool enabled)
 
 bool PegasusPPBADV3::CyclePower()
 {
+    // TODO: Leave alone ports that are off??
+
     // Turn all power ports off then on
     char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
 
     // Turn all off
-    for (int i = 1; i <= 6; i++)
+    for (int i = 1; i <= 4; i++)
     {
         snprintf(cmd, PEGASUS_LEN, "P%d:0", i);
         sendCommand(cmd, res);
@@ -604,7 +596,7 @@ bool PegasusPPBADV3::CyclePower()
     usleep(100000); // 100ms
 
     // Turn all on
-    for (int i = 1; i <= 6; i++)
+    for (int i = 1; i <= 4; i++)
     {
         snprintf(cmd, PEGASUS_LEN, "P%d:100", i);
         sendCommand(cmd, res);
@@ -677,7 +669,7 @@ bool PegasusPPBADV3::SyncFocuser(uint32_t ticks)
 
 bool PegasusPPBADV3::SetFocuserBacklash(int32_t steps)
 {
-    // UPBv3 doesn't have explicit backlash command in documentation
+    // PPBADV3 doesn't have explicit backlash command in documentation
     // This would need to be handled in software
     INDI_UNUSED(steps);
     return true;
@@ -685,7 +677,7 @@ bool PegasusPPBADV3::SetFocuserBacklash(int32_t steps)
 
 bool PegasusPPBADV3::SetFocuserBacklashEnabled(bool enabled)
 {
-    // UPBv3 doesn't have explicit backlash command in documentation
+    // PPBADV3 doesn't have explicit backlash command in documentation
     INDI_UNUSED(enabled);
     return true;
 }
@@ -707,10 +699,11 @@ bool PegasusPPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * 
         }
 
         // Power on boot
+        // TODO: Read states upon connection
         if (PowerOnBootSP.isNameMatch(name))
         {
             PowerOnBootSP.update(states, names, n);
-            PowerOnBootSP.setState(setPowerOnBoot() ? IPS_OK : IPS_ALERT);
+            PowerOnBootSP.setState(setPowerOnBoot(states, n) ? IPS_OK : IPS_ALERT);
             PowerOnBootSP.apply();
             saveConfig(PowerOnBootSP);
             return true;
@@ -840,7 +833,6 @@ void PegasusPPBADV3::TimerHit()
     {
         getPowerData();
         getStepperData();
-        getAutoDewData();
         getUSBStatus();
         getInputVoltageCurrentData();
         getEnvironmentalData();
@@ -862,7 +854,7 @@ bool PegasusPPBADV3::sendCommand(const char * cmd, char * res)
         // Simulation responses will be added incrementally
         if (!strcmp(cmd, "PV"))
         {
-            strncpy(res, "PV:1.0", PEGASUS_LEN);
+            strncpy(res, "PV:1.1", PEGASUS_LEN);
         }
         else if (res)
         {
@@ -885,7 +877,7 @@ bool PegasusPPBADV3::sendCommand(const char * cmd, char * res)
             return true;
         }
 
-        if ( (tty_rc = tty_nread_section(PortFD, res, PEGASUS_LEN, stopChar, PEGASUS_TIMEOUT, &nbytes_read)) != TTY_OK
+        if ( (tty_rc = tty_nread_section(PortFD, res, PEGASUS_LEN, '\n', PEGASUS_TIMEOUT, &nbytes_read)) != TTY_OK
                 || nbytes_read == 1)
             continue;
 
@@ -976,7 +968,7 @@ bool PegasusPPBADV3::initProperties()
 {
     INDI::DefaultDevice::initProperties();
 
-    setDriverInterface(AUX_INTERFACE | FOCUSER_INTERFACE | WEATHER_INTERFACE | POWER_INTERFACE | OUTPUT_INTERFACE);
+    setDriverInterface(AUX_INTERFACE | FOCUSER_INTERFACE | WEATHER_INTERFACE | POWER_INTERFACE);
 
     // Focuser Interface
     FI::SetCapability(FOCUSER_CAN_ABS_MOVE |
@@ -996,22 +988,18 @@ bool PegasusPPBADV3::initProperties()
 
     // Power Interface
     PI::SetCapability(POWER_HAS_DC_OUT | POWER_HAS_DEW_OUT | POWER_HAS_VARIABLE_OUT |
-                      POWER_HAS_VOLTAGE_SENSOR | POWER_HAS_OVERALL_CURRENT | POWER_HAS_PER_PORT_CURRENT |
+                      POWER_HAS_VOLTAGE_SENSOR | POWER_HAS_OVERALL_CURRENT |
                       POWER_HAS_LED_TOGGLE | POWER_HAS_AUTO_DEW | POWER_HAS_POWER_CYCLE | POWER_HAS_USB_TOGGLE);
-    // 6 DC ports, 3 DEW ports, 2 Variable ports (Buck+Boost), 3 Auto Dew ports (per-port), 8 USB ports
-    PI::initProperties(POWER_TAB, 6, 3, 2, 3, 8);
+    // 4 DC ports, 2 DEW ports, 1 Variable port (Boost), 2 Auto Dew ports (per-port), 6 USB ports
+    PI::initProperties(POWER_TAB, 4, 2, 1, 2, 6);
 
-    // Set Variable port labels to Buck and Boost
-    PI::VariableChannelLabelsTP[0].setLabel("Buck");
-    PI::VariableChannelLabelsTP[1].setLabel("Boost");
+    // Set Variable port label
+    PI::VariableChannelLabelsTP[0].setLabel("Adj Out");
 
-    // Set Variable port voltage ranges
-    // Port 0 = Buck (3-12V), Port 1 = Boost (12-24V)
-    PI::VariableChannelVoltsNP[0].setMinMax(3, 12);
+    // Set Variable port voltage range
+    // Port 0 = Buck-Boost (5-19V)
+    PI::VariableChannelVoltsNP[0].setMinMax(5, 19);
     PI::VariableChannelVoltsNP[0].setValue(12);
-    PI::VariableChannelVoltsNP[1].setMinMax(12, 24);
-    PI::VariableChannelVoltsNP[1].setStep(3);
-    PI::VariableChannelVoltsNP[1].setValue(12);
 
     // Populate PI::USBPortLabelsTP with custom labels
     if (PI::USBPortLabelsTP.size() >= 8)
@@ -1022,8 +1010,6 @@ bool PegasusPPBADV3::initProperties()
         PI::USBPortLabelsTP[3].setLabel("USB Port 4");
         PI::USBPortLabelsTP[4].setLabel("USB Port 5");
         PI::USBPortLabelsTP[5].setLabel("USB Port 6");
-        PI::USBPortLabelsTP[6].setLabel("USB Port 7");
-        PI::USBPortLabelsTP[7].setLabel("USB Port 8");
     }
 
     addAuxControls();

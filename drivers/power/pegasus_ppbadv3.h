@@ -90,7 +90,6 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         bool getSensorData();
         bool getPowerData();
         bool getStepperData();
-        bool getAutoDewData();
         bool getUSBStatus();
         bool getInputVoltageCurrentData();
         bool getEnvironmentalData();
@@ -102,7 +101,7 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         // Power
         bool setPowerEnabled(uint8_t port, uint8_t value);
         bool setPowerLEDEnabled(bool enabled);
-        bool setPowerOnBoot();
+        bool setPowerOnBoot(ISState * states, int n);
         bool getPowerOnBoot();
 
         // Adjustable Outputs (Buck and Boost)
@@ -220,7 +219,6 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
 
         std::vector<std::string> lastSensorData, lastPowerData, lastStepperData, lastAutoDewData, lastVRData, lastESData;
         bool focusMotorRunning { false };
-        char stopChar { 0xD };
 
         static constexpr const uint8_t PEGASUS_TIMEOUT {3};
         static constexpr const char *ENVIRONMENT_TAB {"Environment"};
