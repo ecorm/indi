@@ -33,14 +33,7 @@
 #include <sys/ioctl.h>
 #include <math.h>
 
-namespace
-{
-
-constexpr const int PEGASUS_LEN = 128;
-
-
-} // anonymous namespace
-
+static constexpr const int PEGASUS_LEN = 128;
 
 // We declare an auto pointer to PegasusPPBADV3.
 static std::unique_ptr<PegasusPPBADV3> ppbadv3(new PegasusPPBADV3());
@@ -52,10 +45,10 @@ PegasusPPBADV3::PegasusPPBADV3() : INDI::DefaultDevice(),
 {
     setVersion(1, 0);
 
-    lastSensorData.reserve(8);
-    lastPowerData.reserve(5);
+    lastSensorData.reserve(POWER_REPORT_SIZE);
+    lastPowerData.reserve(POWER_PORT_COUNT + 1);
     lastStepperData.reserve(8);
-    lastAutoDewData.reserve(3);
+    lastAutoDewData.reserve(DEW_HEATER_COUNT + 1);
 }
 
 const char * PegasusPPBADV3::getDefaultName()
@@ -191,7 +184,7 @@ bool PegasusPPBADV3::setAutoDewEnabled(uint8_t port, bool enabled)
     return false;
 }
 
-bool PegasusPPBADV3::setAutoDewAgg(uint8_t value)
+bool PegasusPPBADV3::setGlobalAutoDewAgg(uint8_t value)
 {
     char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
     snprintf(cmd, PEGASUS_LEN, "DA:%d", value);
@@ -202,10 +195,28 @@ bool PegasusPPBADV3::setAutoDewAgg(uint8_t value)
     return false;
 }
 
-bool PegasusPPBADV3::setDewPWM(uint8_t id, uint8_t value)
+bool PegasusPPBADV3::setAutoDewAgg(double values[], int n)
 {
     char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
-    snprintf(cmd, PEGASUS_LEN, "D%d:%d", id, value);
+
+    if (n < DEW_HEATER_COUNT)
+        return false;
+
+    for (int i=0; i<DEW_HEATER_COUNT; ++i)
+    {
+        snprintf(cmd, PEGASUS_LEN, "DA%d:%.f", i + 1, values[i]);
+        if (sendCommand(cmd, res))
+        {
+            return (!strcmp(res, cmd));
+        }
+    }
+    return false;
+}
+
+bool PegasusPPBADV3::setDewDutyCycle(uint8_t id, int percent)
+{
+    char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
+    snprintf(cmd, PEGASUS_LEN, "D%d:%d", id, percent);
     if (sendCommand(cmd, res))
     {
         return (!strcmp(res, cmd));
@@ -319,11 +330,11 @@ bool PegasusPPBADV3::getSensorData()
     if (sendCommand("PA", res))
     {
         std::vector<std::string> result = split(res, ":");
-        // PA response format: <P1>:<P2>:<P3>:<P4>:<Dew1>:<Dew2>:<Boost>
+        // PA response format: PA:<P1>:<P2>:<P3>:<P4>:<Dew1>:<Dew2>:<Boost>
         // Total: 8 fields (PA + 7 values)
-        if (result.size() < 8)
+        if (result.size() < POWER_REPORT_SIZE)
         {
-            LOGF_WARN("Received wrong number (%i) of sensor data (%s).", result.size(), res);
+            LOGF_WARN("Received wrong number (%i) of power status items (%s).", result.size(), res);
             return false;
         }
 
@@ -332,24 +343,27 @@ bool PegasusPPBADV3::getSensorData()
 
         // Parse PA response (Power Aggregate Report)
         // Fields: [0]=PA, [1-4]=Power ports PWM, [5-6]=Dew PWM, [7]=Boost
+        int fieldPos = 0;
 
-        // Update Power ports (P1-P4) - PPBAv3 has 4 fixed power ports
-        PI::PowerChannelsSP[0].setState((std::stoi(result[1]) > 0) ? ISS_ON : ISS_OFF);
-        PI::PowerChannelsSP[1].setState((std::stoi(result[2]) > 0) ? ISS_ON : ISS_OFF);
-        PI::PowerChannelsSP[2].setState((std::stoi(result[3]) > 0) ? ISS_ON : ISS_OFF);
-        PI::PowerChannelsSP[3].setState((std::stoi(result[4]) > 0) ? ISS_ON : ISS_OFF);
-        if (sensorUpdated(result, 1, 4))
+        // Update Power ports (P1-P4)
+        constexpr const int POWER_PORT_REPORT_POS = 1;
+        for (int i=0; i<POWER_PORT_COUNT; ++i)
+            PI::PowerChannelsSP[i].setState((std::stoi(result[++fieldPos]) > 0) ? ISS_ON : ISS_OFF);
+        if (sensorUpdated(result, POWER_PORT_REPORT_POS, POWER_PORT_COUNT))
             PI::PowerChannelsSP.apply();
 
-        // Update Dew heaters (D1-D2) - PPBAv3 has 2 fixed dew heaters, PWM values 0-100
-        PI::DewChannelDutyCycleNP[0].setValue(std::stod(result[5]));
-        PI::DewChannelDutyCycleNP[1].setValue(std::stod(result[6]));
-        if (sensorUpdated(result, 5, 6))
+        // Update Dew heaters (D1-D2) - PWM values 0-100
+        constexpr const int DEW_HEATER_REPORT_POS = POWER_PORT_REPORT_POS + POWER_PORT_COUNT;
+        for (int i=0; i<DEW_HEATER_COUNT; ++i)
+            PI::DewChannelDutyCycleNP[i].setValue(std::stod(result[++fieldPos]));
+        if (sensorUpdated(result, DEW_HEATER_REPORT_POS, DEW_HEATER_COUNT))
             PI::DewChannelDutyCycleNP.apply();
 
-        // Update Buck/Boost status (index 7)
-        PI::VariableChannelsSP[0].setState((std::stoi(result[7]) > 0) ? ISS_ON : ISS_OFF);
-        if (sensorUpdated(result, 7, 7))
+        // Update Buck-Boost status
+        constexpr const int BUCK_BOOST_REPORT_POS = DEW_HEATER_REPORT_POS + DEW_HEATER_COUNT;
+        for (int i=0; i<BUCK_BOOST_COUNT; ++i)
+            PI::VariableChannelsSP[0].setState((std::stoi(result[++fieldPos]) > 0) ? ISS_ON : ISS_OFF);
+        if (sensorUpdated(result, BUCK_BOOST_REPORT_POS, BUCK_BOOST_COUNT))
             PI::VariableChannelsSP.apply();
 
         lastSensorData = result;
@@ -442,14 +456,14 @@ bool PegasusPPBADV3::getUSBStatus()
         std::vector<std::string> result = split(res, ":");
         // UA response format: UA:USB1:USB2:USB3:USB4:USB5:USB6
         // Total: 7 fields (UA + 6 USB port statuses)
-        if (result.size() < 7)
+        if (result.size() <= USB_COUNT)
         {
             return true;  // USB data may not always be available
         }
 
         // Update USB port statuses (0 = off, 1 = on)
         bool changed = false;
-        for (size_t i = 0; i < 6 && i < PI::USBPortSP.size(); i++)
+        for (size_t i = 0; i < USB_COUNT && i < PI::USBPortSP.size(); i++)
         {
             auto newState = (std::stoi(result[i + 1]) == 1) ? ISS_ON : ISS_OFF;
             if (PI::USBPortSP[i].getState() != newState)
@@ -551,9 +565,8 @@ bool PegasusPPBADV3::SetPowerPort(size_t port, bool enabled)
 
 bool PegasusPPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
 {
-    // Dew ports are D1-D2, convert duty cycle (0-100%) to 0-255 PWM
-    auto pwmValue = static_cast<uint8_t>(dutyCycle / 100.0 * 255.0);
-    return setDewPWM(port + 1, enabled ? pwmValue : 0);
+    int percent = static_cast<int>(dutyCycle * 100.0);
+    return setDewDutyCycle(port + 1, enabled ? percent : 0);
 }
 
 bool PegasusPPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
@@ -586,7 +599,7 @@ bool PegasusPPBADV3::CyclePower()
     char cmd[PEGASUS_LEN] = {0}, res[PEGASUS_LEN] = {0};
 
     // Turn all off
-    for (int i = 1; i <= 4; i++)
+    for (int i = 1; i <= POWER_PORT_COUNT; i++)
     {
         snprintf(cmd, PEGASUS_LEN, "P%d:0", i);
         sendCommand(cmd, res);
@@ -596,7 +609,7 @@ bool PegasusPPBADV3::CyclePower()
     usleep(100000); // 100ms
 
     // Turn all on
-    for (int i = 1; i <= 4; i++)
+    for (int i = 1; i <= POWER_PORT_COUNT; i++)
     {
         snprintf(cmd, PEGASUS_LEN, "P%d:100", i);
         sendCommand(cmd, res);
@@ -731,7 +744,7 @@ bool PegasusPPBADV3::ISNewNumber(const char * dev, const char * name, double val
         // Auto Dew Aggressiveness (Global)
         if (AutoDewAggNP.isNameMatch(name))
         {
-            if (setAutoDewAgg(static_cast<uint8_t>(values[0])))
+            if (setGlobalAutoDewAgg(static_cast<uint8_t>(values[0])))
             {
                 AutoDewAggNP[0].setValue(values[0]);
                 AutoDewAggNP.setState(IPS_OK);
@@ -741,14 +754,22 @@ bool PegasusPPBADV3::ISNewNumber(const char * dev, const char * name, double val
                 AutoDewAggNP.setState(IPS_ALERT);
             }
             AutoDewAggNP.apply();
+            // TODO: Save config?
             return true;
         }
 
         // Auto Dew Aggressiveness per Port
         if (AutoDewAggPerPortNP.isNameMatch(name))
         {
-            AutoDewAggPerPortNP.update(values, names, n);
-            AutoDewAggPerPortNP.setState(IPS_OK);
+            if (setAutoDewAgg(values, n))
+            {
+                AutoDewAggPerPortNP.update(values, names, n);
+                AutoDewAggPerPortNP.setState(IPS_OK);
+            }
+            else
+            {
+                AutoDewAggPerPortNP.setState(IPS_ALERT);
+            }
             AutoDewAggPerPortNP.apply();
             saveConfig(AutoDewAggPerPortNP);
             return true;
@@ -928,12 +949,13 @@ std::vector<std::string> PegasusPPBADV3::split(const std::string &input, const s
 //////////////////////////////////////////////////////////////////////
 /// Sensor Data Updated Check
 //////////////////////////////////////////////////////////////////////
-bool PegasusPPBADV3::sensorUpdated(const std::vector<std::string> &result, uint8_t start, uint8_t end)
+bool PegasusPPBADV3::sensorUpdated(const std::vector<std::string> &result, uint8_t start, uint8_t count)
 {
     if (lastSensorData.empty())
         return true;
 
-    for (uint8_t index = start; index <= end; index++)
+    uint8_t end = start + count;
+    for (uint8_t index = start; index < end; index++)
     {
         if (index >= lastSensorData.size() || result[index] != lastSensorData[index])
             return true;
@@ -991,7 +1013,7 @@ bool PegasusPPBADV3::initProperties()
                       POWER_HAS_VOLTAGE_SENSOR | POWER_HAS_OVERALL_CURRENT |
                       POWER_HAS_LED_TOGGLE | POWER_HAS_AUTO_DEW | POWER_HAS_POWER_CYCLE | POWER_HAS_USB_TOGGLE);
     // 4 DC ports, 2 DEW ports, 1 Variable port (Boost), 2 Auto Dew ports (per-port), 6 USB ports
-    PI::initProperties(POWER_TAB, 4, 2, 1, 2, 6);
+    PI::initProperties(POWER_TAB, POWER_PORT_COUNT, DEW_HEATER_COUNT, BUCK_BOOST_COUNT, DEW_HEATER_COUNT, USB_COUNT);
 
     // Set Variable port label
     PI::VariableChannelLabelsTP[0].setLabel("Adj Out");
@@ -1002,17 +1024,20 @@ bool PegasusPPBADV3::initProperties()
     PI::VariableChannelVoltsNP[0].setValue(12);
 
     // Populate PI::USBPortLabelsTP with custom labels
-    if (PI::USBPortLabelsTP.size() >= 8)
+    if (PI::USBPortLabelsTP.size() >= USB_COUNT)
     {
-        PI::USBPortLabelsTP[0].setLabel("USB Port 1");
-        PI::USBPortLabelsTP[1].setLabel("USB Port 2");
-        PI::USBPortLabelsTP[2].setLabel("USB Port 3");
-        PI::USBPortLabelsTP[3].setLabel("USB Port 4");
-        PI::USBPortLabelsTP[4].setLabel("USB Port 5");
-        PI::USBPortLabelsTP[5].setLabel("USB Port 6");
+        char label[16];
+        for (int i=0; i<USB_COUNT; ++i)
+        {
+            snprintf(label, sizeof(label), "USB Port %d", i+1);
+            PI::USBPortLabelsTP[i].setLabel(label);
+        }
     }
 
     addAuxControls();
+
+    char name[16];
+    char label[16];
 
     // Reboot
     RebootSP[0].fill("REBOOT", "Reboot Device", ISS_OFF);
@@ -1025,10 +1050,13 @@ bool PegasusPPBADV3::initProperties()
     PowerConsumptionNP.fill(getDeviceName(), "POWER_CONSUMPTION", "Consumption", MAIN_CONTROL_TAB, IP_RO, 60, IPS_IDLE);
 
     // Power on Boot
-    PowerOnBootSP[POWER_PORT_1].fill("POWER_PORT_1", "Power Port 1", ISS_ON);
-    PowerOnBootSP[POWER_PORT_2].fill("POWER_PORT_2", "Power Port 2", ISS_ON);
-    PowerOnBootSP[POWER_PORT_3].fill("POWER_PORT_3", "Power Port 3", ISS_ON);
-    PowerOnBootSP[POWER_PORT_4].fill("POWER_PORT_4", "Power Port 4", ISS_ON);
+    // TODO: Initialize states with PS command result
+    for (int i=0; i<POWER_PORT_COUNT; ++i)
+    {
+        snprintf(name, sizeof(name), "POWER_PORT_%d", i+1);
+        snprintf(label, sizeof(label), "Power Port %d", i+1);
+        PowerOnBootSP[i].fill(name, label, ISS_ON);
+    }
     PowerOnBootSP.fill(getDeviceName(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 
     // Auto Dew Aggressiveness (Global)
@@ -1036,8 +1064,12 @@ bool PegasusPPBADV3::initProperties()
     AutoDewAggNP.fill(getDeviceName(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
     // Auto Dew Aggressiveness per Port
-    AutoDewAggPerPortNP[AUTO_DEW_AGG_1].fill("AUTO_DEW_AGG_1", "Port 1 (1-10)", "%.f", 1, 10, 1, 5);
-    AutoDewAggPerPortNP[AUTO_DEW_AGG_2].fill("AUTO_DEW_AGG_2", "Port 2 (1-10)", "%.f", 1, 10, 1, 5);
+    for (int i=0; i<POWER_PORT_COUNT; ++i)
+    {
+        snprintf(name, sizeof(name), "AUTO_DEW_AGG_%d", i+1);
+        snprintf(label, sizeof(label), "Port %d (1-10)", i+1);
+        AutoDewAggPerPortNP[i].fill(name, label, "%.f", 1, 10, 1, 5);
+    }
     AutoDewAggPerPortNP.fill(getDeviceName(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
     // Focuser Settings

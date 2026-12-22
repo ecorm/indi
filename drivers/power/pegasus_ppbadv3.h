@@ -110,8 +110,9 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
 
         // Dew
         bool setAutoDewEnabled(uint8_t port, bool enabled);
-        bool setAutoDewAgg(uint8_t value);
-        bool setDewPWM(uint8_t id, uint8_t value);
+        bool setGlobalAutoDewAgg(uint8_t value);
+        bool setAutoDewAgg(double values[], int n);
+        bool setDewDutyCycle(uint8_t id, int percent);
 
         // USB
         bool setUSBPortEnabled(uint8_t port, bool enabled);
@@ -139,12 +140,18 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         /**
          * @return Return true if sensor data different from last data
          */
-        bool sensorUpdated(const std::vector<std::string> &result, uint8_t start, uint8_t end);
+        bool sensorUpdated(const std::vector<std::string> &result, uint8_t start, uint8_t count);
 
         /**
          * @return Return true if stepper data different from last data.
          */
         bool stepperUpdated(const std::vector<std::string> &result, uint8_t index);
+
+        static constexpr const int POWER_PORT_COUNT = 4;
+        static constexpr const int DEW_HEATER_COUNT = 2;
+        static constexpr const int BUCK_BOOST_COUNT = 1;
+        static constexpr const int USB_COUNT = 6;
+        static constexpr const int POWER_REPORT_SIZE = 1 + POWER_PORT_COUNT + DEW_HEATER_COUNT + BUCK_BOOST_COUNT;
 
         int PortFD { -1 };
         bool setupComplete { false };
@@ -167,14 +174,7 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         };
 
         // Select which power is ON on bootup
-        INDI::PropertySwitch PowerOnBootSP {4};
-        enum
-        {
-            POWER_PORT_1,
-            POWER_PORT_2,
-            POWER_PORT_3,
-            POWER_PORT_4
-        };
+        INDI::PropertySwitch PowerOnBootSP {POWER_PORT_COUNT};
 
         ////////////////////////////////////////////////////////////////////////////////////
         /// Dew Group
@@ -187,7 +187,7 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         INDI::PropertyNumber AutoDewAggNP {1};
 
         // Auto Dew Aggressiveness per Port
-        INDI::PropertyNumber AutoDewAggPerPortNP {3};
+        INDI::PropertyNumber AutoDewAggPerPortNP {DEW_HEATER_COUNT};
         enum
         {
             AUTO_DEW_AGG_1,
