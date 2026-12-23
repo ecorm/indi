@@ -82,6 +82,9 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         virtual bool SetUSBPort(size_t port, bool enabled) override;
 
     private:
+        class Message;
+        class Tty;
+
         bool Handshake();
 
         // Get Data
@@ -124,13 +127,9 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         bool setFocuserCurrentLimit(uint16_t value);
         bool setFocuserHoldTorque(bool enabled);
 
-        /**
-         * @brief sendCommand Send command to unit.
-         * @param cmd Command
-         * @param res if nullptr, response is ignored, otherwise read response and store it in the buffer.
-         * @return
-         */
-        bool sendCommand(const char *cmd, char *res);
+        Message sendMessage(const Message &command, bool needsResponse);
+        bool sendCommand(const Message &command);
+        Message sendRequest(const Message &command);
 
         /**
          * @brief cleanupResponse Removes all spaces
