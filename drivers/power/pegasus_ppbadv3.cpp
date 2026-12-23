@@ -52,39 +52,50 @@ public:
     explicit Message(const char *fmtOrCmd, Args &&...args)
     {
         if constexpr (sizeof...(Args) == 0)
-            strncpy(m_buffer.data(), fmtOrCmd, capacity());
+        {
+            strncpy(m_buffer.data(), fmtOrCmd, m_capacity + 1);
+            m_size = strlen(fmtOrCmd);
+        }
         else
-            m_size = snprintf(m_buffer.data(), capacity(), fmtOrCmd, std::forward<Args>(args)...);
+        {
+            m_size = snprintf(m_buffer.data(), m_capacity + 1, fmtOrCmd, std::forward<Args>(args)...);
+        }
+
+        m_buffer[m_size] = '\n';
     }
 
     bool ok() const { return m_size != 0; }
 
     unsigned size() const { return m_size; }
 
-    unsigned capacity() const { return m_buffer.size(); }
+    static constexpr unsigned capacity() { return m_capacity; }
 
     const char *c_str() const { return m_buffer.data(); }
 
     char *data() { return m_buffer.data(); }
 
-    bool operator==(const char *str) const { return strncmp(c_str(), str, capacity()) == 0; }
-
-    bool operator!=(const char *str) const { return strncmp(c_str(), str, capacity()) != 0; }
-
-    bool operator==(const Message& rhs) const { return strncmp(c_str(), rhs.c_str(), capacity()) == 0; }
-
-    bool operator!=(const Message& rhs) const { return strncmp(c_str(), rhs.c_str(), capacity()) != 0; }
-
-    // TODO: Is this even needed?
-    void trim()
+    void finish(int bytesRead)
     {
-        auto end = std::remove_if(m_buffer.begin(), m_buffer.end(), [](char c) { return std::isspace(c); });
+        auto end = std::remove_if(m_buffer.begin(), m_buffer.begin() + bytesRead,
+                                  [](char c) { return std::isspace(c); });
         m_size = std::distance(m_buffer.begin(), end);
+        m_buffer[m_size] = '\0';
     }
 
+    bool operator==(const char *str) const { return strncmp(c_str(), str, m_size) == 0; }
+
+    bool operator!=(const char *str) const { return strncmp(c_str(), str, m_size) != 0; }
+
+    bool operator==(const Message& rhs) const { return strncmp(c_str(), rhs.c_str(), m_size) == 0; }
+
+    bool operator!=(const Message& rhs) const { return strncmp(c_str(), rhs.c_str(), m_size) != 0; }
+
 private:
-    std::array<char, 80> m_buffer = {0};
-    unsigned m_size = 0;
+    // Device line limit is 79 characters. Add an extra character in buffer for
+    // newline and another for nul terminator.
+    static constexpr unsigned m_capacity = 79;
+    std::array<char, m_capacity + 2> m_buffer = {0};
+    unsigned m_size = 0; // Size excludes newline
 };
 
 
@@ -142,6 +153,10 @@ bool PegasusPPBADV3::Handshake()
     {
         int tty_rc = 0, nbytes_written = 0;
         char command[PEGASUS_LEN] = {0};
+
+        // Consume any leftover read bytes from previous session.
+        tty_read(PortFD, response, PEGASUS_LEN, 0, &nbytes_read);
+
         tcflush(PortFD, TCIOFLUSH);
         strncpy(command, "P#\n", PEGASUS_LEN);
         if ( (tty_rc = tty_write_string(PortFD, command, &nbytes_written)) != TTY_OK)
@@ -862,13 +877,16 @@ PegasusPPBADV3::Message PegasusPPBADV3::sendMessage(const Message &command, bool
     for (int i = 0; i < 2; i++)
     {
         int nbytes_written = 0;
-        status = tty_write(PortFD, command.c_str(), command.size(), &nbytes_written);
         tcflush(PortFD, TCIOFLUSH);
+        status = tty_write(PortFD, command.c_str(), command.size() + sizeof('\n'), &nbytes_written);
         if (status != TTY_OK)
             continue;
 
         if (!needsResponse)
+        {
+            tcflush(PortFD, TCIOFLUSH);
             return command;
+        }
 
         Message response;
         int nbytes_read = 0;
@@ -877,7 +895,7 @@ PegasusPPBADV3::Message PegasusPPBADV3::sendMessage(const Message &command, bool
         if (status != TTY_OK || nbytes_read < 2)
             continue;
 
-        response.trim();
+        response.finish(nbytes_read);
         LOGF_DEBUG("RES <%s>", response.c_str());
         return response;
     }
