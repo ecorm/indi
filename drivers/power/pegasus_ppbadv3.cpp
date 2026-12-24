@@ -65,9 +65,11 @@ public:
         m_buffer[m_size] = '\n';
     }
 
-    bool ok() const { return m_size != 0; }
+    bool ok() const { return m_size >= 0; }
 
-    unsigned size() const { return m_size; }
+    int status() const { return m_size < 0 ? m_size : 0; }
+
+    unsigned size() const { return m_size > 0 ? m_size : 0; }
 
     static constexpr unsigned capacity() { return m_capacity; }
 
@@ -83,6 +85,8 @@ public:
         m_buffer[m_size] = '\0';
     }
 
+    void fail(int ttyErrorCode) { m_size = ttyErrorCode; }
+
     bool operator==(const char *str) const { return strncmp(c_str(), str, m_size) == 0; }
 
     bool operator!=(const char *str) const { return strncmp(c_str(), str, m_size) != 0; }
@@ -96,7 +100,7 @@ private:
     // newline and another for nul terminator.
     static constexpr unsigned m_capacity = 79;
     std::array<char, m_capacity + 2> m_buffer = {0};
-    unsigned m_size = 0; // Size excludes newline
+    int m_size = 0; // Size excludes newline
 };
 
 
@@ -170,71 +174,49 @@ const char * PegasusPPBADV3::getDefaultName()
 //-----------------------------------------------------------------------------
 bool PegasusPPBADV3::Handshake()
 {
-    char response[PEGASUS_LEN] = {0};
-    int nbytes_read = 0;
-    PortFD = serialConnection->getPortFD();
-
-    LOG_DEBUG("CMD <P#>");
-
     if (isSimulation())
     {
-        snprintf(response, PEGASUS_LEN, "PPBADV3_A1B2C3_A");
-        nbytes_read = 10;
+        setupComplete = false;
+        return true;
     }
-    else
+
+    // Consume any leftover read bytes from previous session.
+    char buffer[MAXRBUF] = {0};
+    int nbytes_read = 0;
+    PortFD = serialConnection->getPortFD();
+    tty_read(PortFD, buffer, MAXRBUF, 0, &nbytes_read);
+    tcflush(PortFD, TCIOFLUSH);
+
+    if (!sendCommand(Message("P#")))
+        return false;
+
+    // Detect the line ending used by the device. Try carriage return first.
+    Message response;
+    if (int status = readResponse(response); status != TTY_OK)
     {
-        int tty_rc = 0, nbytes_written = 0;
-        char command[PEGASUS_LEN] = {0};
-
-        // Consume any leftover read bytes from previous session.
-        tty_read(PortFD, response, PEGASUS_LEN, 0, &nbytes_read);
-
-        tcflush(PortFD, TCIOFLUSH);
-        strncpy(command, "P#\n", PEGASUS_LEN);
-        if ( (tty_rc = tty_write_string(PortFD, command, &nbytes_written)) != TTY_OK)
+        // Try newline as the stop character
+        if (status == TTY_OVERFLOW || status == TTY_TIME_OUT)
         {
-            char errorMessage[MAXRBUF];
-            tty_error_msg(tty_rc, errorMessage, MAXRBUF);
-            LOGF_ERROR("Serial write error: %s", errorMessage);
+            stopChar = '\n';
+            status = readResponse(response);
+        }
+
+        if (status != TTY_OK)
+        {
+            logSerialFailure(status, true);
             return false;
         }
-
-        // Try first with carriage return as the stop character
-        if ( (tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, stopChar, 1, &nbytes_read)) != TTY_OK)
-        {
-            // Try newline as the stop character
-            if (tty_rc == TTY_OVERFLOW || tty_rc == TTY_TIME_OUT)
-            {
-                tcflush(PortFD, TCIOFLUSH);
-                tty_write_string(PortFD, command, &nbytes_written);
-                stopChar = '\n';
-                tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, stopChar, 1, &nbytes_read);
-            }
-
-            if (tty_rc != TTY_OK)
-            {
-                char errorMessage[MAXRBUF];
-                tty_error_msg(tty_rc, errorMessage, MAXRBUF);
-                LOGF_ERROR("Serial read error: %s", errorMessage);
-                return false;
-            }
-        }
-
-        cleanupResponse(response);
-        tcflush(PortFD, TCIOFLUSH);
     }
+    LOGF_DEBUG("RES <%s>", response.c_str());
 
-    LOGF_DEBUG("RES <%s>", response);
-
-    setupComplete = false;
-
-    // Check for PPBADV3 identification
-    if (strstr(response, "PPBADV3") == nullptr)
+    // Check device identification
+    if (strstr(response.c_str(), "PPBADV3") == nullptr)
     {
-        LOG_ERROR("Device not recognized as PPBAv3. Please check connection.");
+        LOG_ERROR("Device not recognized as PPBADV3. Please check connection.");
         return false;
     }
 
+    setupComplete = false;
     return true;
 }
 
@@ -1054,79 +1036,91 @@ void PegasusPPBADV3::TimerHit()
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-PegasusPPBADV3::Message PegasusPPBADV3::sendMessage(const Message &command, bool needsResponse)
+bool PegasusPPBADV3::sendCommand(const Message &command)
+{
+    LOGF_DEBUG("CMD <%s>", command.c_str());
+    if (isSimulation())
+        return true;
+
+    int status = writeCommand(command);
+    bool ok = status == TTY_OK;
+    if (!ok)
+    {
+        char errorMessage[MAXRBUF];
+        tty_error_msg(status, errorMessage, MAXRBUF);
+        LOGF_ERROR("Serial write error: %s", errorMessage);
+    }
+    return ok;
+}
+
+//-----------------------------------------------------------------------------
+PegasusPPBADV3::Message PegasusPPBADV3::sendRequest(const Message& command)
 {
     LOGF_DEBUG("CMD <%s>", command.c_str());
 
     if (isSimulation())
     {
-        // Simulation responses will be added incrementally
+        // TODO: Add missing simulation responses
         if (command == "PV")
             return Message("PV:1.1");
         else
             return command;
     }
 
+    Message response;
     int status = 0;
+    bool isReading = false;
 
     for (int i = 0; i < 2; i++)
     {
-        int nbytes_written = 0;
-        tcflush(PortFD, TCIOFLUSH);
-        status = tty_write(PortFD, command.c_str(), command.size() + sizeof('\n'), &nbytes_written);
+        isReading = false;
+        status = writeCommand(command);
         if (status != TTY_OK)
             continue;
 
-        if (!needsResponse)
-        {
-            tcflush(PortFD, TCIOFLUSH);
-            return command;
-        }
-
-        Message response;
-        int nbytes_read = 0;
-        status = tty_nread_section(PortFD, response.data(), response.capacity(), '\n', PEGASUS_TIMEOUT, &nbytes_read);
-        tcflush(PortFD, TCIOFLUSH);
-        if (status != TTY_OK || nbytes_read < 2)
+        isReading = true;
+        status = readResponse(response);
+        if (status != TTY_OK)
             continue;
 
-        response.finish(nbytes_read);
         LOGF_DEBUG("RES <%s>", response.c_str());
         return response;
     }
 
+    logSerialFailure(status, isReading);
+    response.fail(status);
+    return response;
+}
+
+//-----------------------------------------------------------------------------
+int PegasusPPBADV3::writeCommand(const Message &command)
+{
+    int nbytes_written = 0;
+    tcflush(PortFD, TCIOFLUSH);
+    return tty_write(PortFD, command.c_str(), command.size() + sizeof('\n'), &nbytes_written);
+}
+
+//-----------------------------------------------------------------------------
+int PegasusPPBADV3::readResponse(PegasusPPBADV3::Message& response)
+{
+    int nbytes_read = 0;
+    int status = tty_nread_section(PortFD, response.data(), response.capacity(), stopChar, PEGASUS_TIMEOUT, &nbytes_read);
+    tcflush(PortFD, TCIOFLUSH);
     if (status != TTY_OK)
-    {
-        char errorMessage[MAXRBUF];
-        tty_error_msg(status, errorMessage, MAXRBUF);
-        LOGF_ERROR("Serial error: %s", errorMessage);
-    }
-
-    return Message();
+        response.fail(status);
+    response.finish(nbytes_read);
+    return status;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::sendCommand(const Message &command)
+void PegasusPPBADV3::logSerialFailure(int ttyErrorCode, bool wasReading)
 {
-    return sendMessage(command, false).ok();
-}
-
-//-----------------------------------------------------------------------------
-PegasusPPBADV3::Message PegasusPPBADV3::sendRequest(const Message& command)
-{
-    return sendMessage(command, true);
-}
-
-//-----------------------------------------------------------------------------
-void PegasusPPBADV3::cleanupResponse(char *response)
-{
-    std::string s(response);
-    s.erase(std::remove_if(s.begin(), s.end(),
-                           [](unsigned char x)
-    {
-        return std::isspace(x);
-    }), s.end());
-    snprintf(response, PEGASUS_LEN, "%s", s.c_str());
+    char errorMessage[MAXRBUF];
+    tty_error_msg(ttyErrorCode, errorMessage, MAXRBUF);
+    if (wasReading)
+        LOGF_ERROR("Serial read error: %s", errorMessage);
+    else
+        LOGF_ERROR("Serial write error: %s", errorMessage);
 }
 
 //-----------------------------------------------------------------------------

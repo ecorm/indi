@@ -151,15 +151,12 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         bool setFocuserCurrentLimit(uint16_t value);
         bool setFocuserHoldTorque(bool enabled);
 
-        Message sendMessage(const Message &command, bool needsResponse);
+        // Command processing
         bool sendCommand(const Message &command);
         Message sendRequest(const Message &command);
-
-        /**
-         * @brief cleanupResponse Removes all spaces
-         * @param response buffer
-         */
-        void cleanupResponse(char *response);
+        int writeCommand(const Message &command);
+        int readResponse(Message& response);
+        void logSerialFailure(int ttyErrorCode, bool wasReading);
 
         /**
          * @return Return true if sensor data different from last data
