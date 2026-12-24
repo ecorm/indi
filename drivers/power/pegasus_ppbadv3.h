@@ -30,11 +30,13 @@
 #include "indipowerinterface.h"
 #include <stdint.h>
 
+//-----------------------------------------------------------------------------
 namespace Connection
 {
 class Serial;
 }
 
+//-----------------------------------------------------------------------------
 class PegasusPPBADV3 : public INDI::DefaultDevice,
     public INDI::FocuserInterface,
     public INDI::WeatherInterface,
