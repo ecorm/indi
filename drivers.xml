@@ -1176,6 +1176,10 @@
             <driver name="Pegasus PPBA">indi_pegasus_ppba</driver>
             <version>1.4</version>
         </device>
+        <device label="Pegasus PPBADV3" manufacturer="Pegasus Astro">
+            <driver name="Pegasus PPBADV3">indi_pegasus_ppbadv3</driver>
+            <version>1.0</version>
+        </device>
         <device label="Pegasus PPBM" manufacturer="Pegasus Astro">
             <driver name="Pegasus PPBM">indi_pegasus_ppba</driver>
             <version>1.3</version>
