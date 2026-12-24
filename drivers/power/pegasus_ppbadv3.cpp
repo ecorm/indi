@@ -200,14 +200,15 @@ bool PegasusPPBADV3::Handshake()
         }
 
         // Try first with carriage return as the stop character
-        if ( (tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, '\r', 1, &nbytes_read)) != TTY_OK)
+        if ( (tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, stopChar, 1, &nbytes_read)) != TTY_OK)
         {
             // Try newline as the stop character
             if (tty_rc == TTY_OVERFLOW || tty_rc == TTY_TIME_OUT)
             {
                 tcflush(PortFD, TCIOFLUSH);
                 tty_write_string(PortFD, command, &nbytes_written);
-                tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, '\n', 1, &nbytes_read);
+                stopChar = '\n';
+                tty_rc = tty_nread_section(PortFD, response, PEGASUS_LEN, stopChar, 1, &nbytes_read);
             }
 
             if (tty_rc != TTY_OK)

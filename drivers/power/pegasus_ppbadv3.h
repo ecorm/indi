@@ -241,6 +241,7 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         std::array<std::optional<uint8_t>, ADJUSTABLE_COUNT> lastAdjustableVolts;
         std::array<std::optional<bool>, ADJUSTABLE_COUNT> lastAdjustableEnabledState;
         bool focusMotorRunning { false };
+        char stopChar { '\r' };
 
         static constexpr const uint8_t PEGASUS_TIMEOUT {3};
         static constexpr const char *ENVIRONMENT_TAB {"Environment"};
