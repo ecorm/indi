@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iterator>
 #include <memory>
 #include <regex>
@@ -115,15 +116,15 @@ private:
 PegasusPPBADV3::PowerStatus::PowerStatus() = default;
 
 //-----------------------------------------------------------------------------
-PegasusPPBADV3::PowerStatus::PowerStatus(const std::vector<std::string>& response)
+PegasusPPBADV3::PowerStatus::PowerStatus(const std::vector<std::string>& powerReport)
 {
     // Power Aggregate (PA) report fields:
     // [0]=PA, [1-4]=Power ports PWM, [5-6]=Dew PWM, [7]=Boost
 
-    if (response.size() < POWER_REPORT_SIZE)
+    if (powerReport.size() < POWER_REPORT_SIZE)
         return;
 
-    auto field = ++response.begin();
+    auto field = ++powerReport.begin();
 
     for (unsigned i = 0; i < powerDutyCycle.size(); ++i)
         powerDutyCycle[i] = std::stoul(*field++);
@@ -257,7 +258,7 @@ bool PegasusPPBADV3::setPowerLEDEnabled(bool enabled)
 //-----------------------------------------------------------------------------
 bool PegasusPPBADV3::setAdjustableVoltage(uint8_t port, uint8_t voltage)
 {
-    if (port != 1 || voltage <= 1)
+    if (port != 0 || voltage <= 1)
         return false;
     Message cmd("PJ:%d", voltage);
     return sendRequest(cmd) == cmd;
@@ -401,15 +402,15 @@ bool PegasusPPBADV3::getSensorData()
     if (fields == lastSensorData)
         return true;
 
-    PowerStatus report(fields);
+    PowerStatus status(fields);
 
     // Update power port states (P1-P4)
     bool changed = false;
-    for (unsigned i=0; i<report.powerDutyCycle.size(); ++i)
+    for (unsigned i=0; i<status.powerDutyCycle.size(); ++i)
     {
-        if (report.powerDutyCycle[i] != lastPowerStatus.powerDutyCycle[i])
+        if (status.powerDutyCycle[i] != lastPowerStatus.powerDutyCycle[i])
         {
-            PI::PowerChannelsSP[i].setState((report.powerDutyCycle[i] > 0) ? ISS_ON : ISS_OFF);
+            PI::PowerChannelsSP[i].setState((status.powerDutyCycle[i] > 0) ? ISS_ON : ISS_OFF);
             changed = true;
         }
     }
@@ -418,24 +419,24 @@ bool PegasusPPBADV3::getSensorData()
 
     // Update dew heaters level (D1-D2) - PWM values 0-100
     changed = false;
-    for (unsigned i=0; i<report.dewDutyCycle.size(); ++i)
+    for (unsigned i=0; i<status.dewDutyCycle.size(); ++i)
     {
-        if (report.dewDutyCycle[i] != lastPowerStatus.dewDutyCycle[i])
+        if (status.dewDutyCycle[i] != lastPowerStatus.dewDutyCycle[i])
         {
-            PI::DewChannelDutyCycleNP[i].setValue(report.dewDutyCycle[i]);
+            PI::DewChannelDutyCycleNP[i].setValue(status.dewDutyCycle[i]);
             changed = true;
         }
     }
     if (changed)
         PI::DewChannelDutyCycleNP.apply();
 
-    // Update adjustable output state
+    // Update adjustable output states
     changed = false;
-    for (unsigned i=0; i<report.dewDutyCycle.size(); ++i)
+    for (unsigned i=0; i<status.adjustableEnabled.size(); ++i)
     {
-        if (report.dewDutyCycle[i] != lastPowerStatus.dewDutyCycle[i])
+        if (status.adjustableEnabled != lastPowerStatus.adjustableEnabled)
         {
-            PI::VariableChannelsSP[i].setState(report.adjustableEnabled[i] ? ISS_ON : ISS_OFF);
+            PI::VariableChannelsSP[i].setState(status.adjustableEnabled[i] ? ISS_ON : ISS_OFF);
             changed = true;
         }
     }
@@ -443,7 +444,7 @@ bool PegasusPPBADV3::getSensorData()
         PI::VariableChannelsSP.apply();
 
     lastSensorData = std::move(fields);
-    lastPowerStatus = report;
+    lastPowerStatus = status;
     return true;
 }
 
@@ -464,6 +465,32 @@ bool PegasusPPBADV3::getPowerStatusFields(std::vector<std::string>& fields)
     }
 
     fields = std::move(result);
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+bool PegasusPPBADV3::getAdjusterData()
+{
+    Message response = sendRequest(Message("AJ"));
+    if (!response.ok())
+        return false;
+
+    // PC response format: AJ:<volts>:<enabled>
+    std::vector<std::string> result = split(response.c_str(), ":");
+    if (result.size() < 3)
+    {
+        LOGF_WARN("Received wrong number (%i) of adjuster data (%s).", result.size(), response.c_str());
+        return false;
+    }
+
+    if (result == lastAdjusterData)
+        return true;
+
+    VariableChannelVoltsNP[0].setValue(std::stod(result[1]));
+    VariableChannelVoltsNP.setState(IPS_OK);
+    VariableChannelVoltsNP.apply();
+
+    lastAdjusterData = result;
     return true;
 }
 
@@ -684,17 +711,38 @@ bool PegasusPPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
 //-----------------------------------------------------------------------------
 bool PegasusPPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
 {
-    // The voltage can be set while the output state is off.
-    // TODO: Remember voltage and avoid redundant command if voltage doesn't change?
-    bool ok = setAdjustableVoltage(port, static_cast<uint8_t>(voltage));
+    // The device does not support fractional voltages.
+    double truncatedVoltage = std::trunc(voltage);
 
-    if (enabled && !ok)
+    // If a fractional voltage was passed in, force an update of the VariableChannelVoltsNP
+    // property so that the user sees that the actual voltage is not fractional.
+    if (voltage != truncatedVoltage)
+        lastAdjusterData.clear();
+
+    // The device sometimes drops out when emitting successive PJ voltage commands. Prevent
+    // emitting redundant PJ commands if things haven't changed.
+    auto volts = static_cast<uint8_t>(truncatedVoltage);
+    auto& lastVolts = lastAdjustableVolts[port];
+    if (volts != lastVolts)
     {
-        LOG_WARN("Adjustable output not enabled; voltage set command failed");
-        return false;
+        lastVolts.reset();
+        if (setAdjustableVoltage(port, volts))
+            lastVolts = volts;
+        else
+            return false;
     }
 
-    return setAdjustableEnabled(port, enabled) && ok;
+    auto& lastEnabled = lastAdjustableEnabledState[port];
+    if (enabled != lastEnabled)
+    {
+        lastAdjustableEnabledState[port].reset();
+        if (setAdjustableEnabled(port, enabled))
+            lastAdjustableEnabledState[port] = enabled;
+        else
+            return false;
+    }
+
+    return true;
 }
 
 //-----------------------------------------------------------------------------
@@ -988,6 +1036,7 @@ void PegasusPPBADV3::TimerHit()
 
     if (getSensorData())
     {
+        getAdjusterData();
         getPowerData();
         getStepperData();
         getUSBStatus();
@@ -1168,6 +1217,8 @@ bool PegasusPPBADV3::initProperties()
     // Port 0 = Buck-Boost (5-19V)
     PI::VariableChannelVoltsNP[0].setMinMax(5, 19);
     PI::VariableChannelVoltsNP[0].setValue(12);
+    PI::VariableChannelVoltsNP[0].setStep(1);
+    PI::VariableChannelVoltsNP[0].setFormat("%.1f");
 
     // Populate PI::USBPortLabelsTP with custom labels
     if (PI::USBPortLabelsTP.size() >= USB_COUNT)

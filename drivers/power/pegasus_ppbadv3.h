@@ -28,6 +28,8 @@
 #include "indifocuserinterface.h"
 #include "indiweatherinterface.h"
 #include "indipowerinterface.h"
+#include <array>
+#include <optional>
 #include <stdint.h>
 
 //-----------------------------------------------------------------------------
@@ -98,10 +100,11 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         {
             std::array<uint8_t, POWER_PORT_COUNT> powerDutyCycle = {0};
             std::array<uint8_t, DEW_HEATER_COUNT> dewDutyCycle = {0};
+            std::array<uint8_t, ADJUSTABLE_COUNT> adjustableVoltage = {0};
             std::array<bool, ADJUSTABLE_COUNT> adjustableEnabled = {0};
 
             PowerStatus();
-            PowerStatus(const std::vector<std::string>& response);
+            PowerStatus(const std::vector<std::string>& powerReport);
         };
 
         bool Handshake();
@@ -111,6 +114,7 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         bool sendFirmware();
         bool getSensorData();
         bool getPowerStatusFields(std::vector<std::string>& fields);
+        bool getAdjusterData();
         bool getPowerData();
         bool getStepperData();
         bool getAutoDewData();
@@ -231,8 +235,11 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
             FIRMWARE_UPTIME
         };
 
-        std::vector<std::string> lastSensorData, lastPowerData, lastStepperData, lastAutoDewData, lastVRData, lastESData;
+        std::vector<std::string> lastSensorData, lastAdjusterData, lastPowerData,
+                                 lastStepperData, lastAutoDewData, lastVRData, lastESData;
         PowerStatus lastPowerStatus;
+        std::array<std::optional<uint8_t>, ADJUSTABLE_COUNT> lastAdjustableVolts;
+        std::array<std::optional<bool>, ADJUSTABLE_COUNT> lastAdjustableEnabledState;
         bool focusMotorRunning { false };
 
         static constexpr const uint8_t PEGASUS_TIMEOUT {3};
