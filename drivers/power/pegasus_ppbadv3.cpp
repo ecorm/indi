@@ -232,7 +232,7 @@ bool PegasusPPBADV3::Handshake()
 //////////////////////////////////////////////////////////////////////
 bool PegasusPPBADV3::setPowerEnabled(uint8_t port, uint8_t value)
 {
-    Message cmd("P%d:%d", port, value);
+    Message cmd("P%d:%d", port + 1, value);
     return sendRequest(cmd) == cmd;
 }
 
@@ -252,7 +252,7 @@ bool PegasusPPBADV3::setAdjustableVoltage(uint8_t port, uint8_t voltage)
 
 bool PegasusPPBADV3::setAdjustableEnabled(uint8_t port, bool enabled)
 {
-    if (port != 1)
+    if (port != 0)
         return false;
     Message cmd("PJ:%d", enabled ? 1 : 0);
     return sendRequest(cmd) == cmd;
@@ -261,7 +261,7 @@ bool PegasusPPBADV3::setAdjustableEnabled(uint8_t port, bool enabled)
 bool PegasusPPBADV3::setAutoDewEnabled(uint8_t port, bool enabled)
 {
     // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
-    Message cmd("ADW%d:%d", port, enabled ? 1 : 0);
+    Message cmd("ADW%d:%d", port + 1, enabled ? 1 : 0);
     return sendRequest(cmd) == cmd;
 }
 
@@ -293,7 +293,7 @@ bool PegasusPPBADV3::setDewDutyCycle(uint8_t id, int percent)
 
 bool PegasusPPBADV3::setUSBPortEnabled(uint8_t port, bool enabled)
 {
-    Message cmd("U%d:%d", port, enabled ? 1 : 0);
+    Message cmd("U%d:%d", port + 1, enabled ? 1 : 0);
     return sendRequest(cmd) == cmd;
 }
 
@@ -631,7 +631,7 @@ bool PegasusPPBADV3::SetPowerPort(size_t port, bool enabled)
 {
     // Port numbers are 0-based in interface, device expects 1-based (P1-P4)
     // Set to 100% PWM if enabled, 0% if disabled
-    return setPowerEnabled(port + 1, enabled ? 100 : 0);
+    return setPowerEnabled(port, enabled ? 100 : 0);
 }
 
 bool PegasusPPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
@@ -644,7 +644,7 @@ bool PegasusPPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
 {
     // The voltage can be set while the output state is off.
     // TODO: Remember voltage and avoid redundant command if voltage doesn't change?
-    bool ok = setAdjustableVoltage(port + 1, static_cast<uint8_t>(voltage));
+    bool ok = setAdjustableVoltage(port, static_cast<uint8_t>(voltage));
 
     if (enabled && !ok)
     {
@@ -652,7 +652,7 @@ bool PegasusPPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
         return false;
     }
 
-    return setAdjustableEnabled(port + 1, enabled) && ok;
+    return setAdjustableEnabled(port, enabled) && ok;
 }
 
 bool PegasusPPBADV3::SetLEDEnabled(bool enabled)
@@ -681,32 +681,32 @@ bool PegasusPPBADV3::CyclePower()
     for (unsigned i = 0; i < status.powerDutyCycle.size(); ++i)
     {
         if (status.powerDutyCycle[i] != 0)
-            ok = setPowerEnabled(i+1, 0) && ok;
+            ok = setPowerEnabled(i, 0) && ok;
     }
 
     // Turn off only the adjustable ports that are on
     for (unsigned i = 0; i < status.adjustableEnabled.size(); ++i)
     {
         if (status.adjustableEnabled[i])
-            ok = setAdjustableEnabled(i+1, false) && ok;
+            ok = setAdjustableEnabled(i, false) && ok;
     }
 
     // Short delay
-    // TODO: Use timer instead of blocking
+    // TODO: Use timer instead of blocking thread?
     usleep(500000); // 500ms
 
     // Turn on only the power ports that were previously on
     for (unsigned i = 0; i < status.powerDutyCycle.size(); ++i)
     {
         if (status.powerDutyCycle[i] != 0)
-            ok = setPowerEnabled(i+1, status.powerDutyCycle[i]) && ok;
+            ok = setPowerEnabled(i, status.powerDutyCycle[i]) && ok;
     }
 
     // Turn on only the adjustable ports that were previously on
     for (unsigned i = 0; i < status.adjustableEnabled.size(); ++i)
     {
         if (status.adjustableEnabled[i])
-            ok = setAdjustableEnabled(i+1, true) && ok;
+            ok = setAdjustableEnabled(i, true) && ok;
     }
 
     return ok;
@@ -714,7 +714,7 @@ bool PegasusPPBADV3::CyclePower()
 
 bool PegasusPPBADV3::SetUSBPort(size_t port, bool enabled)
 {
-    return setUSBPortEnabled(port + 1, enabled);
+    return setUSBPortEnabled(port, enabled);
 }
 
 //////////////////////////////////////////////////////////////////////
