@@ -111,6 +111,28 @@ private:
 // };
 
 
+PegasusPPBADV3::PowerStatus::PowerStatus() = default;
+
+PegasusPPBADV3::PowerStatus::PowerStatus(const std::vector<std::string>& response)
+{
+    // Power Aggregate (PA) report fields:
+    // [0]=PA, [1-4]=Power ports PWM, [5-6]=Dew PWM, [7]=Boost
+
+    if (response.size() < POWER_REPORT_SIZE)
+        return;
+
+    auto field = ++response.begin();
+
+    for (unsigned i = 0; i < powerDutyCycle.size(); ++i)
+        powerDutyCycle[i] = std::stoul(*field++);
+
+    for (unsigned i = 0; i < dewDutyCycle.size(); ++i)
+        dewDutyCycle[i] = std::stoul(*field++);
+
+    for (unsigned i = 0; i < adjustableEnabled.size(); ++i)
+        adjustableEnabled[i] = std::stoul(*field++) != 0;
+};
+
 
 // We declare an auto pointer to PegasusPPBADV3.
 static std::unique_ptr<PegasusPPBADV3> ppbadv3(new PegasusPPBADV3());
@@ -220,14 +242,18 @@ bool PegasusPPBADV3::setPowerLEDEnabled(bool enabled)
     return sendRequest(cmd) == cmd;
 }
 
-bool PegasusPPBADV3::setBoostVoltage(uint8_t voltage)
+bool PegasusPPBADV3::setAdjustableVoltage(uint8_t port, uint8_t voltage)
 {
+    if (port != 1 || voltage <= 1)
+        return false;
     Message cmd("PJ:%d", voltage);
     return sendRequest(cmd) == cmd;
 }
 
-bool PegasusPPBADV3::setBoostEnabled(bool enabled)
+bool PegasusPPBADV3::setAdjustableEnabled(uint8_t port, bool enabled)
 {
+    if (port != 1)
+        return false;
     Message cmd("PJ:%d", enabled ? 1 : 0);
     return sendRequest(cmd) == cmd;
 }
@@ -338,6 +364,61 @@ bool PegasusPPBADV3::sendFirmware()
 
 bool PegasusPPBADV3::getSensorData()
 {
+    std::vector<std::string> fields;
+    if (!getPowerStatusFields(fields))
+        return false;
+
+    if (fields == lastSensorData)
+        return true;
+
+    PowerStatus report(fields);
+
+    // Update power port states (P1-P4)
+    bool changed = false;
+    for (unsigned i=0; i<report.powerDutyCycle.size(); ++i)
+    {
+        if (report.powerDutyCycle[i] != lastPowerStatus.powerDutyCycle[i])
+        {
+            PI::PowerChannelsSP[i].setState((report.powerDutyCycle[i] > 0) ? ISS_ON : ISS_OFF);
+            changed = true;
+        }
+    }
+    if (changed)
+        PI::PowerChannelsSP.apply();
+
+    // Update dew heaters level (D1-D2) - PWM values 0-100
+    changed = false;
+    for (unsigned i=0; i<report.dewDutyCycle.size(); ++i)
+    {
+        if (report.dewDutyCycle[i] != lastPowerStatus.dewDutyCycle[i])
+        {
+            PI::DewChannelDutyCycleNP[i].setValue(report.dewDutyCycle[i]);
+            changed = true;
+        }
+    }
+    if (changed)
+        PI::DewChannelDutyCycleNP.apply();
+
+    // Update adjustable output state
+    changed = false;
+    for (unsigned i=0; i<report.dewDutyCycle.size(); ++i)
+    {
+        if (report.dewDutyCycle[i] != lastPowerStatus.dewDutyCycle[i])
+        {
+            PI::VariableChannelsSP[i].setState(report.adjustableEnabled[i] ? ISS_ON : ISS_OFF);
+            changed = true;
+        }
+    }
+    if (changed)
+        PI::VariableChannelsSP.apply();
+
+    lastSensorData = std::move(fields);
+    lastPowerStatus = report;
+    return true;
+}
+
+bool PegasusPPBADV3::getPowerStatusFields(std::vector<std::string>& fields)
+{
     Message response = sendRequest(Message("PA"));
     if (!response.ok())
         return false;
@@ -345,41 +426,13 @@ bool PegasusPPBADV3::getSensorData()
     // PA response format: PA:<P1>:<P2>:<P3>:<P4>:<Dew1>:<Dew2>:<Boost>
     // Total: 8 fields (PA + 7 values)
     std::vector<std::string> result = split(response.c_str(), ":");
-    if (result.size() < POWER_REPORT_SIZE)
+    if (result.size() < POWER_REPORT_SIZE || result[0] != "PA")
     {
         LOGF_WARN("Received wrong number (%i) of power status items (%s).", result.size(), response.c_str());
         return false;
     }
 
-    if (result == lastSensorData)
-        return true;
-
-    // Parse PA response (Power Aggregate Report)
-    // Fields: [0]=PA, [1-4]=Power ports PWM, [5-6]=Dew PWM, [7]=Boost
-    int fieldPos = 0;
-
-    // Update Power ports (P1-P4)
-    constexpr const int POWER_PORT_REPORT_POS = 1;
-    for (int i=0; i<POWER_PORT_COUNT; ++i)
-        PI::PowerChannelsSP[i].setState((std::stoi(result[++fieldPos]) > 0) ? ISS_ON : ISS_OFF);
-    if (sensorUpdated(result, POWER_PORT_REPORT_POS, POWER_PORT_COUNT))
-        PI::PowerChannelsSP.apply();
-
-    // Update Dew heaters (D1-D2) - PWM values 0-100
-    constexpr const int DEW_HEATER_REPORT_POS = POWER_PORT_REPORT_POS + POWER_PORT_COUNT;
-    for (int i=0; i<DEW_HEATER_COUNT; ++i)
-        PI::DewChannelDutyCycleNP[i].setValue(std::stod(result[++fieldPos]));
-    if (sensorUpdated(result, DEW_HEATER_REPORT_POS, DEW_HEATER_COUNT))
-        PI::DewChannelDutyCycleNP.apply();
-
-    // Update Buck-Boost status
-    constexpr const int BUCK_BOOST_REPORT_POS = DEW_HEATER_REPORT_POS + DEW_HEATER_COUNT;
-    for (int i=0; i<BUCK_BOOST_COUNT; ++i)
-        PI::VariableChannelsSP[0].setState((std::stoi(result[++fieldPos]) > 0) ? ISS_ON : ISS_OFF);
-    if (sensorUpdated(result, BUCK_BOOST_REPORT_POS, BUCK_BOOST_COUNT))
-        PI::VariableChannelsSP.apply();
-
-    lastSensorData = result;
+    fields = std::move(result);
     return true;
 }
 
@@ -589,14 +642,17 @@ bool PegasusPPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
 
 bool PegasusPPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
 {
-    if (port == 0)
+    // The voltage can be set while the output state is off.
+    // TODO: Remember voltage and avoid redundant command if voltage doesn't change?
+    bool ok = setAdjustableVoltage(port + 1, static_cast<uint8_t>(voltage));
+
+    if (enabled && !ok)
     {
-        if (enabled)
-            return setBoostVoltage(static_cast<uint8_t>(voltage));
-        else
-            return setBoostEnabled(false);
+        LOG_WARN("Adjustable output not enabled; voltage set command failed");
+        return false;
     }
-    return false;
+
+    return setAdjustableEnabled(port + 1, enabled) && ok;
 }
 
 bool PegasusPPBADV3::SetLEDEnabled(bool enabled)
@@ -611,20 +667,47 @@ bool PegasusPPBADV3::SetAutoDewEnabled(size_t port, bool enabled)
 
 bool PegasusPPBADV3::CyclePower()
 {
-    // Turn all power ports off then on
-    // TODO: Leave alone ports that are off??
+    std::vector<std::string> fields;
+    if (!getPowerStatusFields(fields))
+    {
+        LOG_WARN("Power status query failed; cannot cycle power outputs.");
+        return false;
+    }
+
+    PowerStatus status(fields);
     bool ok = true;
 
-    // Turn all off
-    for (int i = 1; i <= POWER_PORT_COUNT; i++)
-        ok = sendRequest(Message("P%d:0", i)).ok() && ok;
+    // Turn off only the power ports that are on
+    for (unsigned i = 0; i < status.powerDutyCycle.size(); ++i)
+    {
+        if (status.powerDutyCycle[i] != 0)
+            ok = setPowerEnabled(i+1, 0) && ok;
+    }
+
+    // Turn off only the adjustable ports that are on
+    for (unsigned i = 0; i < status.adjustableEnabled.size(); ++i)
+    {
+        if (status.adjustableEnabled[i])
+            ok = setAdjustableEnabled(i+1, false) && ok;
+    }
 
     // Short delay
-    usleep(100000); // 100ms
+    // TODO: Use timer instead of blocking
+    usleep(500000); // 500ms
 
-    // Turn all on
-    for (int i = 1; i <= POWER_PORT_COUNT; i++)
-        ok = sendRequest(Message("P%d:100", i)).ok() && ok;
+    // Turn on only the power ports that were previously on
+    for (unsigned i = 0; i < status.powerDutyCycle.size(); ++i)
+    {
+        if (status.powerDutyCycle[i] != 0)
+            ok = setPowerEnabled(i+1, status.powerDutyCycle[i]) && ok;
+    }
+
+    // Turn on only the adjustable ports that were previously on
+    for (unsigned i = 0; i < status.adjustableEnabled.size(); ++i)
+    {
+        if (status.adjustableEnabled[i])
+            ok = setAdjustableEnabled(i+1, true) && ok;
+    }
 
     return ok;
 }
@@ -1014,7 +1097,7 @@ bool PegasusPPBADV3::initProperties()
                       POWER_HAS_VOLTAGE_SENSOR | POWER_HAS_OVERALL_CURRENT |
                       POWER_HAS_LED_TOGGLE | POWER_HAS_AUTO_DEW | POWER_HAS_POWER_CYCLE | POWER_HAS_USB_TOGGLE);
     // 4 DC ports, 2 DEW ports, 1 Variable port (Boost), 2 Auto Dew ports (per-port), 6 USB ports
-    PI::initProperties(POWER_TAB, POWER_PORT_COUNT, DEW_HEATER_COUNT, BUCK_BOOST_COUNT, DEW_HEATER_COUNT, USB_COUNT);
+    PI::initProperties(POWER_TAB, POWER_PORT_COUNT, DEW_HEATER_COUNT, ADJUSTABLE_COUNT, DEW_HEATER_COUNT, USB_COUNT);
 
     // Set Variable port label
     PI::VariableChannelLabelsTP[0].setLabel("Adj Out");

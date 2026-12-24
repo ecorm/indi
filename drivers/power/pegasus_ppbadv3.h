@@ -82,8 +82,25 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         virtual bool SetUSBPort(size_t port, bool enabled) override;
 
     private:
+        static constexpr const int POWER_PORT_COUNT = 4;
+        static constexpr const int DEW_HEATER_COUNT = 2;
+        static constexpr const int ADJUSTABLE_COUNT = 1;
+        static constexpr const int USB_COUNT = 6;
+        static constexpr const int POWER_REPORT_SIZE = 1 + POWER_PORT_COUNT + DEW_HEATER_COUNT + ADJUSTABLE_COUNT;
+
+
         class Message;
         class Tty;
+
+        struct PowerStatus
+        {
+            std::array<uint8_t, POWER_PORT_COUNT> powerDutyCycle = {0};
+            std::array<uint8_t, DEW_HEATER_COUNT> dewDutyCycle = {0};
+            std::array<bool, ADJUSTABLE_COUNT> adjustableEnabled = {0};
+
+            PowerStatus();
+            PowerStatus(const std::vector<std::string>& response);
+        };
 
         bool Handshake();
 
@@ -91,6 +108,7 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         bool setupParams();
         bool sendFirmware();
         bool getSensorData();
+        bool getPowerStatusFields(std::vector<std::string>& fields);
         bool getPowerData();
         bool getStepperData();
         bool getAutoDewData();
@@ -108,9 +126,9 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         bool setPowerOnBoot(ISState * states, int n);
         bool getPowerOnBoot();
 
-        // Adjustable Outputs (Buck and Boost)
-        bool setBoostVoltage(uint8_t voltage);
-        bool setBoostEnabled(bool enabled);
+        // Adjustable Output
+        bool setAdjustableVoltage(uint8_t port, uint8_t voltage);
+        bool setAdjustableEnabled(uint8_t port, bool enabled);
 
         // Dew
         bool setAutoDewEnabled(uint8_t port, bool enabled);
@@ -146,12 +164,6 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
          * @return Return true if stepper data different from last data.
          */
         bool stepperUpdated(const std::vector<std::string> &result, uint8_t index);
-
-        static constexpr const int POWER_PORT_COUNT = 4;
-        static constexpr const int DEW_HEATER_COUNT = 2;
-        static constexpr const int BUCK_BOOST_COUNT = 1;
-        static constexpr const int USB_COUNT = 6;
-        static constexpr const int POWER_REPORT_SIZE = 1 + POWER_PORT_COUNT + DEW_HEATER_COUNT + BUCK_BOOST_COUNT;
 
         int PortFD { -1 };
         bool setupComplete { false };
@@ -218,6 +230,7 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         };
 
         std::vector<std::string> lastSensorData, lastPowerData, lastStepperData, lastAutoDewData, lastVRData, lastESData;
+        PowerStatus lastPowerStatus;
         bool focusMotorRunning { false };
 
         static constexpr const uint8_t PEGASUS_TIMEOUT {3};
