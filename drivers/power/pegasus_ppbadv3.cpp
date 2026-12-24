@@ -369,8 +369,15 @@ bool PegasusPPBADV3::sendFirmware()
     if (!response.ok())
         return false;
 
-    LOGF_INFO("Detected firmware %s", response.c_str());
-    FirmwareTP[FIRMWARE_VERSION].setText(response.c_str());
+    auto fields = split(response.c_str(), ":");
+    if (fields.size() < 2 || fields[0] != "PV")
+    {
+        LOGF_WARN("Invalid firmware query response: %s", response.c_str());
+        return false;
+    }
+
+    LOGF_INFO("Detected firmware %s", fields[1].c_str());
+    FirmwareTP[FIRMWARE_VERSION].setText(fields[1].c_str());
     FirmwareTP.apply();
     return true;
 }
