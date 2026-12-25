@@ -38,89 +38,263 @@
 #include <sys/ioctl.h>
 #include <math.h>
 
-static constexpr const int PEGASUS_LEN = 128;
-
-//////////////////////////////////////////////////////////////////////
-/// Message
-//////////////////////////////////////////////////////////////////////
-
-class PegasusPPBADV3::Message
+namespace
 {
-public:
-    Message() = default;
 
-    template <typename... Args>
-    explicit Message(const char *fmtOrCmd, Args &&...args)
+//----------------------------------------------------------------------------------------------
+// Global driver singleton
+//----------------------------------------------------------------------------------------------
+std::unique_ptr<PegasusAstro::PPBADV3> ppbadv3(new PegasusAstro::PPBADV3());
+
+} // anonymous namespace
+
+
+namespace PegasusAstro
+{
+
+//==============================================================================================
+// Message
+//==============================================================================================
+
+Message::Message() = default;
+
+bool Message::ok() const
+{
+    return m_size >= 0;
+}
+
+int Message::status() const
+{
+    return m_size < 0 ? m_size : 0;
+}
+
+unsigned Message::size() const
+{
+    return m_size > 0 ? m_size : 0;
+}
+
+const char *Message::c_str() const
+{
+    return m_buffer.data();
+}
+
+char *Message::data()
+{
+    return m_buffer.data();
+}
+
+void Message::finish(int bytesRead)
+{
+    auto end = std::remove_if(m_buffer.begin(), m_buffer.begin() + bytesRead,
+                              [](char c)
     {
-        if constexpr (sizeof...(Args) == 0)
-        {
-            strncpy(m_buffer.data(), fmtOrCmd, m_capacity + 1);
-            m_size = strlen(fmtOrCmd);
-        }
-        else
-        {
-            m_size = snprintf(m_buffer.data(), m_capacity + 1, fmtOrCmd, std::forward<Args>(args)...);
-        }
+        return std::isspace(c);
+    });
+    m_size = std::distance(m_buffer.begin(), end);
+    m_buffer[m_size] = '\0';
+}
 
-        m_buffer[m_size] = '\n';
-    }
+void Message::fail(int ttyErrorCode)
+{
+    m_size = ttyErrorCode;
+}
 
-    bool ok() const { return m_size >= 0; }
+bool Message::operator==(const char *str) const
+{
+    return strncmp(c_str(), str, m_size) == 0;
+}
 
-    int status() const { return m_size < 0 ? m_size : 0; }
+bool Message::operator!=(const char *str) const
+{
+    return strncmp(c_str(), str, m_size) != 0;
+}
 
-    unsigned size() const { return m_size > 0 ? m_size : 0; }
+bool Message::operator==(const Message &rhs) const
+{
+    return strncmp(c_str(), rhs.c_str(), m_size) == 0;
+}
 
-    static constexpr unsigned capacity() { return m_capacity; }
-
-    const char *c_str() const { return m_buffer.data(); }
-
-    char *data() { return m_buffer.data(); }
-
-    void finish(int bytesRead)
-    {
-        auto end = std::remove_if(m_buffer.begin(), m_buffer.begin() + bytesRead,
-                                  [](char c) { return std::isspace(c); });
-        m_size = std::distance(m_buffer.begin(), end);
-        m_buffer[m_size] = '\0';
-    }
-
-    void fail(int ttyErrorCode) { m_size = ttyErrorCode; }
-
-    bool operator==(const char *str) const { return strncmp(c_str(), str, m_size) == 0; }
-
-    bool operator!=(const char *str) const { return strncmp(c_str(), str, m_size) != 0; }
-
-    bool operator==(const Message& rhs) const { return strncmp(c_str(), rhs.c_str(), m_size) == 0; }
-
-    bool operator!=(const Message& rhs) const { return strncmp(c_str(), rhs.c_str(), m_size) != 0; }
-
-private:
-    // Device line limit is 79 characters. Add an extra character in buffer for
-    // newline and another for nul terminator.
-    static constexpr unsigned m_capacity = 79;
-    std::array<char, m_capacity + 2> m_buffer = {0};
-    int m_size = 0; // Size excludes newline
-};
+bool Message::operator!=(const Message &rhs) const
+{
+    return strncmp(c_str(), rhs.c_str(), m_size) != 0;
+}
 
 
-// class PegasusPPBADV3::Tty
-// {
-//     public:
-//         explicit Tty(int timeout) : m_timeout(timeout) {}
+//==============================================================================================
+// SerialTty
+//==============================================================================================
 
-
-//     private:
-//         int m_timeout;
-//         int m_port;
-// };
-
+//----------------------------------------------------------------------------------------------
+SerialTty::SerialTty(const char *deviceName, int portFD)
+    : Base(deviceName),
+      m_fd(portFD)
+{}
 
 //-----------------------------------------------------------------------------
-PegasusPPBADV3::PowerStatus::PowerStatus() = default;
+Message SerialTty::handshake(const Message &command)
+{
+    // Consume any leftover read bytes from previous session.
+    char buffer[MAXRBUF] = {0};
+    int nbytes_read = 0;
+    tty_read(m_fd, buffer, MAXRBUF, 0, &nbytes_read);
+    tcflush(m_fd, TCIOFLUSH);
+
+    Message response;
+
+    if (int status = send(command); status != TTY_OK)
+    {
+        response.fail(status);
+        return response;
+    }
+
+    // Detect the line ending used by the device. Try carriage return first.
+    if (int status = readResponse(response); status != TTY_OK)
+    {
+        // Try newline as the stop character
+        if (status == TTY_OVERFLOW || status == TTY_TIME_OUT)
+        {
+            m_sentinel = '\n';
+            status = readResponse(response);
+        }
+
+        if (status != TTY_OK)
+        {
+            response.fail(status);
+            return response;
+        }
+    }
+    LOGF_DEBUG("RES <%s>", response.c_str());
+
+    return response;
+}
+
+//----------------------------------------------------------------------------------------------
+Message SerialTty::request(const Message &command)
+{
+    LOGF_DEBUG("CMD <%s>", command.c_str());
+
+    Message response;
+    int status = 0;
+    bool isReading = false;
+
+    for (int i = 0; i < 2; i++)
+    {
+        isReading = false;
+        status = writeCommand(command);
+        if (status != TTY_OK)
+            continue;
+
+        isReading = true;
+        status = readResponse(response);
+        if (status != TTY_OK)
+            continue;
+
+        LOGF_DEBUG("RES <%s>", response.c_str());
+        return response;
+    }
+
+    logSerialFailure(status, isReading);
+    response.fail(status);
+    return response;
+}
+
+//----------------------------------------------------------------------------------------------
+int SerialTty::send(const Message &command)
+{
+    LOGF_DEBUG("CMD <%s>", command.c_str());
+
+    int status = writeCommand(command);
+    bool ok = status == TTY_OK;
+    if (!ok)
+    {
+        char errorMessage[MAXRBUF];
+        tty_error_msg(status, errorMessage, MAXRBUF);
+        LOGF_ERROR("Serial write error: %s", errorMessage);
+    }
+    return ok;
+}
+
+//----------------------------------------------------------------------------------------------
+int SerialTty::writeCommand(const Message &command)
+{
+    int nbytes_written = 0;
+    tcflush(m_fd, TCIOFLUSH);
+    return tty_write(m_fd, command.c_str(), command.size() + sizeof('\n'), &nbytes_written);
+}
+
+//----------------------------------------------------------------------------------------------
+int SerialTty::readResponse(Message &response)
+{
+    int nbytes_read = 0;
+    int status = tty_nread_section(m_fd, response.data(), response.capacity(), m_sentinel, kTimeout, &nbytes_read);
+    tcflush(m_fd, TCIOFLUSH);
+    if (status != TTY_OK)
+        response.fail(status);
+    response.finish(nbytes_read);
+    return status;
+}
+
+//----------------------------------------------------------------------------------------------
+void SerialTty::logSerialFailure(int ttyErrorCode, bool wasReading)
+{
+    char errorMessage[MAXRBUF];
+    tty_error_msg(ttyErrorCode, errorMessage, MAXRBUF);
+    if (wasReading)
+        LOGF_ERROR("Serial read error: %s", errorMessage);
+    else
+        LOGF_ERROR("Serial write error: %s", errorMessage);
+}
+
+
+//==============================================================================================
+// SimTty
+//==============================================================================================
+
+//----------------------------------------------------------------------------------------------
+SimTty::SimTty(const char *deviceName) : Base(deviceName) {}
 
 //-----------------------------------------------------------------------------
-PegasusPPBADV3::PowerStatus::PowerStatus(const std::vector<std::string>& powerReport)
+Message SimTty::handshake(const Message &command)
+{
+    INDI_UNUSED(command);
+    return Message("P#:PPBADV3");
+}
+
+//----------------------------------------------------------------------------------------------
+Message SimTty::request(const Message &command)
+{
+    LOGF_DEBUG("CMD <%s>", command.c_str());
+
+    // TODO: Add missing simulation responses
+
+    Message response;
+
+    if (command == "PV")
+        response = Message("PV:1.1");
+    else
+        response = command;
+
+    LOGF_DEBUG("RES <%s>", response.c_str());
+    return response;
+}
+
+//----------------------------------------------------------------------------------------------
+int SimTty::send(const Message &command)
+{
+    LOGF_DEBUG("CMD <%s>", command.c_str());
+    return TTY_OK;
+}
+
+
+//==============================================================================================
+// PPBADV3
+//==============================================================================================
+
+//-----------------------------------------------------------------------------
+PPBADV3::PowerStatus::PowerStatus() = default;
+
+//-----------------------------------------------------------------------------
+PPBADV3::PowerStatus::PowerStatus(const std::vector<std::string> &powerReport)
 {
     // Power Aggregate (PA) report fields:
     // [0]=PA, [1-4]=Power ports PWM, [5-6]=Dew PWM, [7]=Boost
@@ -142,13 +316,7 @@ PegasusPPBADV3::PowerStatus::PowerStatus(const std::vector<std::string>& powerRe
 
 
 //-----------------------------------------------------------------------------
-// We declare an auto pointer to PegasusPPBADV3.
-//-----------------------------------------------------------------------------
-static std::unique_ptr<PegasusPPBADV3> ppbadv3(new PegasusPPBADV3());
-
-
-//-----------------------------------------------------------------------------
-PegasusPPBADV3::PegasusPPBADV3() : INDI::DefaultDevice(),
+PPBADV3::PPBADV3() : INDI::DefaultDevice(),
     INDI::FocuserInterface(this),
     INDI::WeatherInterface(this),
     INDI::PowerInterface(this)
@@ -162,52 +330,20 @@ PegasusPPBADV3::PegasusPPBADV3() : INDI::DefaultDevice(),
 }
 
 //-----------------------------------------------------------------------------
-const char * PegasusPPBADV3::getDefaultName()
+const char * PPBADV3::getDefaultName()
 {
     return "Pegasus PPBADV3";
 }
 
+
 //////////////////////////////////////////////////////////////////////
-/// Handshake
+/// Device Communications
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::Handshake()
+bool PPBADV3::handshake()
 {
-    if (isSimulation())
-    {
-        setupComplete = false;
-        return true;
-    }
-
-    // Consume any leftover read bytes from previous session.
-    char buffer[MAXRBUF] = {0};
-    int nbytes_read = 0;
-    PortFD = serialConnection->getPortFD();
-    tty_read(PortFD, buffer, MAXRBUF, 0, &nbytes_read);
-    tcflush(PortFD, TCIOFLUSH);
-
-    if (!sendCommand(Message("P#")))
-        return false;
-
-    // Detect the line ending used by the device. Try carriage return first.
-    Message response;
-    if (int status = readResponse(response); status != TTY_OK)
-    {
-        // Try newline as the stop character
-        if (status == TTY_OVERFLOW || status == TTY_TIME_OUT)
-        {
-            stopChar = '\n';
-            status = readResponse(response);
-        }
-
-        if (status != TTY_OK)
-        {
-            logSerialFailure(status, true);
-            return false;
-        }
-    }
-    LOGF_DEBUG("RES <%s>", response.c_str());
+    Message response = m_tty->handshake(Message("P#"));
 
     // Check device identification
     if (strstr(response.c_str(), "PPBADV3") == nullptr)
@@ -220,26 +356,49 @@ bool PegasusPPBADV3::Handshake()
     return true;
 }
 
+//-----------------------------------------------------------------------------
+bool PPBADV3::sendCommand(const Message &command)
+{
+    return m_tty->send(command) == TTY_OK;
+}
+
+//-----------------------------------------------------------------------------
+Message PPBADV3::sendRequest(const Message &command)
+{
+    return m_tty->request(command);
+}
+
+//-----------------------------------------------------------------------------
+std::vector<std::string> PPBADV3::split(const std::string &input, const std::string &regex)
+{
+    // passing -1 as the submatch index parameter performs splitting
+    std::regex re(regex);
+    std::sregex_token_iterator
+    first{input.begin(), input.end(), re, -1},
+          last;
+    return {first, last};
+}
+
 //////////////////////////////////////////////////////////////////////
 /// Control Methods
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setPowerEnabled(uint8_t port, uint8_t value)
+bool PPBADV3::setPowerEnabled(uint8_t port, uint8_t value)
 {
     Message cmd("P%d:%d", port + 1, value);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setPowerLEDEnabled(bool enabled)
+bool PPBADV3::setPowerLEDEnabled(bool enabled)
 {
     Message cmd("PL:%d", enabled ? 1 : 0);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setAdjustableVoltage(uint8_t port, uint8_t voltage)
+bool PPBADV3::setAdjustableVoltage(uint8_t port, uint8_t voltage)
 {
     if (port != 0 || voltage <= 1)
         return false;
@@ -248,7 +407,7 @@ bool PegasusPPBADV3::setAdjustableVoltage(uint8_t port, uint8_t voltage)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setAdjustableEnabled(uint8_t port, bool enabled)
+bool PPBADV3::setAdjustableEnabled(uint8_t port, bool enabled)
 {
     if (port != 0)
         return false;
@@ -257,7 +416,7 @@ bool PegasusPPBADV3::setAdjustableEnabled(uint8_t port, bool enabled)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setAutoDewEnabled(uint8_t port, bool enabled)
+bool PPBADV3::setAutoDewEnabled(uint8_t port, bool enabled)
 {
     // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
     Message cmd("ADW%d:%d", port + 1, enabled ? 1 : 0);
@@ -265,19 +424,19 @@ bool PegasusPPBADV3::setAutoDewEnabled(uint8_t port, bool enabled)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setGlobalAutoDewAgg(uint8_t value)
+bool PPBADV3::setGlobalAutoDewAgg(uint8_t value)
 {
     Message cmd("DA:%d", value);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setAutoDewAgg(double values[], int n)
+bool PPBADV3::setAutoDewAgg(double values[], int n)
 {
     if (n < DEW_HEATER_COUNT)
         return false;
 
-    for (int i=0; i<DEW_HEATER_COUNT; ++i)
+    for (int i = 0; i < DEW_HEATER_COUNT; ++i)
     {
         Message cmd("DA%d:%.f", i + 1, values[i]);
         if (sendRequest(cmd) != cmd)
@@ -287,49 +446,58 @@ bool PegasusPPBADV3::setAutoDewAgg(double values[], int n)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setDewDutyCycle(uint8_t id, int percent)
+bool PPBADV3::setDewDutyCycle(uint8_t id, int percent)
 {
     Message cmd("D%d:%d", id, percent);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setUSBPortEnabled(uint8_t port, bool enabled)
+bool PPBADV3::setUSBPortEnabled(uint8_t port, bool enabled)
 {
     Message cmd("U%d:%d", port + 1, enabled ? 1 : 0);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setFocuserMaxSpeed(uint16_t maxSpeed)
+bool PPBADV3::setFocuserMaxSpeed(uint16_t maxSpeed)
 {
     Message cmd("SS:%d", maxSpeed);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setFocuserMicrostepping(uint8_t value)
+bool PPBADV3::setFocuserMicrostepping(uint8_t value)
 {
     Message cmd("MSTEP:%d", value);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setFocuserCurrentLimit(uint16_t value)
+bool PPBADV3::setFocuserCurrentLimit(uint16_t value)
 {
     Message cmd("MCUR:%d", value);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setFocuserHoldTorque(bool enabled)
+bool PPBADV3::setFocuserHoldTorque(bool enabled)
 {
     Message cmd("MHLD:%d", enabled ? 1 : 0);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setPowerOnBoot(ISState *states, int n)
+bool PPBADV3::stepperUpdated(const std::vector<std::string> &result, uint8_t index)
+{
+    if (lastStepperData.empty())
+        return true;
+
+    return index >= lastStepperData.size() || result[index] != lastStepperData[index];
+}
+
+//-----------------------------------------------------------------------------
+bool PPBADV3::setPowerOnBoot(ISState *states, int n)
 {
     // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
     static_assert(POWER_PORT_COUNT == 4);
@@ -344,7 +512,7 @@ bool PegasusPPBADV3::setPowerOnBoot(ISState *states, int n)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getPowerOnBoot()
+bool PPBADV3::getPowerOnBoot()
 {
     // UPBv3 stores power states, we'll read them during getSensorData
     return true;
@@ -356,14 +524,14 @@ bool PegasusPPBADV3::getPowerOnBoot()
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::setupParams()
+bool PPBADV3::setupParams()
 {
     sendFirmware();
     return true;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::sendFirmware()
+bool PPBADV3::sendFirmware()
 {
     Message response = sendRequest(Message("PV"));
     if (!response.ok())
@@ -383,7 +551,7 @@ bool PegasusPPBADV3::sendFirmware()
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getSensorData()
+bool PPBADV3::getSensorData()
 {
     std::vector<std::string> fields;
     if (!getPowerStatusFields(fields))
@@ -396,7 +564,7 @@ bool PegasusPPBADV3::getSensorData()
 
     // Update power port states (P1-P4)
     bool changed = false;
-    for (unsigned i=0; i<status.powerDutyCycle.size(); ++i)
+    for (unsigned i = 0; i < status.powerDutyCycle.size(); ++i)
     {
         if (status.powerDutyCycle[i] != lastPowerStatus.powerDutyCycle[i])
         {
@@ -409,7 +577,7 @@ bool PegasusPPBADV3::getSensorData()
 
     // Update dew heaters level (D1-D2) - PWM values 0-100
     changed = false;
-    for (unsigned i=0; i<status.dewDutyCycle.size(); ++i)
+    for (unsigned i = 0; i < status.dewDutyCycle.size(); ++i)
     {
         if (status.dewDutyCycle[i] != lastPowerStatus.dewDutyCycle[i])
         {
@@ -422,7 +590,7 @@ bool PegasusPPBADV3::getSensorData()
 
     // Update adjustable output states
     changed = false;
-    for (unsigned i=0; i<status.adjustableEnabled.size(); ++i)
+    for (unsigned i = 0; i < status.adjustableEnabled.size(); ++i)
     {
         if (status.adjustableEnabled != lastPowerStatus.adjustableEnabled)
         {
@@ -439,7 +607,7 @@ bool PegasusPPBADV3::getSensorData()
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getPowerStatusFields(std::vector<std::string>& fields)
+bool PPBADV3::getPowerStatusFields(std::vector<std::string> &fields)
 {
     Message response = sendRequest(Message("PA"));
     if (!response.ok())
@@ -459,7 +627,7 @@ bool PegasusPPBADV3::getPowerStatusFields(std::vector<std::string>& fields)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getAdjusterData()
+bool PPBADV3::getAdjusterData()
 {
     Message response = sendRequest(Message("AJ"));
     if (!response.ok())
@@ -485,7 +653,7 @@ bool PegasusPPBADV3::getAdjusterData()
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getPowerData()
+bool PPBADV3::getPowerData()
 {
     Message response = sendRequest(Message("PC"));
     if (!response.ok())
@@ -519,7 +687,7 @@ bool PegasusPPBADV3::getPowerData()
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getStepperData()
+bool PPBADV3::getStepperData()
 {
     Message response = sendRequest(Message("SA"));
     if (!response.ok())
@@ -561,7 +729,7 @@ bool PegasusPPBADV3::getStepperData()
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getAutoDewData()
+bool PPBADV3::getAutoDewData()
 {
     Message response = sendRequest(Message("PD"));
     if (!response.ok())
@@ -578,7 +746,7 @@ bool PegasusPPBADV3::getAutoDewData()
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getUSBStatus()
+bool PPBADV3::getUSBStatus()
 {
     Message response = sendRequest(Message("UA"));
     if (!response.ok())
@@ -609,7 +777,7 @@ bool PegasusPPBADV3::getUSBStatus()
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getInputVoltageCurrentData()
+bool PPBADV3::getInputVoltageCurrentData()
 {
     Message response = sendRequest(Message("VR"));
     if (!response.ok())
@@ -642,7 +810,7 @@ bool PegasusPPBADV3::getInputVoltageCurrentData()
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::getEnvironmentalData()
+bool PPBADV3::getEnvironmentalData()
 {
     Message response = sendRequest(Message("ES"));
     if (!response.ok())
@@ -684,7 +852,7 @@ bool PegasusPPBADV3::getEnvironmentalData()
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::SetPowerPort(size_t port, bool enabled)
+bool PPBADV3::SetPowerPort(size_t port, bool enabled)
 {
     // Port numbers are 0-based in interface, device expects 1-based (P1-P4)
     // Set to 100% PWM if enabled, 0% if disabled
@@ -692,14 +860,14 @@ bool PegasusPPBADV3::SetPowerPort(size_t port, bool enabled)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
+bool PPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
 {
     int percent = static_cast<int>(dutyCycle);
     return setDewDutyCycle(port + 1, enabled ? percent : 0);
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
+bool PPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
 {
     // The device does not support fractional voltages.
     double truncatedVoltage = std::trunc(voltage);
@@ -712,7 +880,7 @@ bool PegasusPPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
     // The device sometimes drops out when emitting successive PJ voltage commands. Prevent
     // emitting redundant PJ commands if things haven't changed.
     auto volts = static_cast<uint8_t>(truncatedVoltage);
-    auto& lastVolts = lastAdjustableVolts[port];
+    auto &lastVolts = lastAdjustableVolts[port];
     if (volts != lastVolts)
     {
         lastVolts.reset();
@@ -722,7 +890,7 @@ bool PegasusPPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
             return false;
     }
 
-    auto& lastEnabled = lastAdjustableEnabledState[port];
+    auto &lastEnabled = lastAdjustableEnabledState[port];
     if (enabled != lastEnabled)
     {
         lastAdjustableEnabledState[port].reset();
@@ -736,19 +904,19 @@ bool PegasusPPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::SetLEDEnabled(bool enabled)
+bool PPBADV3::SetLEDEnabled(bool enabled)
 {
     return setPowerLEDEnabled(enabled);
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::SetAutoDewEnabled(size_t port, bool enabled)
+bool PPBADV3::SetAutoDewEnabled(size_t port, bool enabled)
 {
     return setAutoDewEnabled(port + 1, enabled);
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::CyclePower()
+bool PPBADV3::CyclePower()
 {
     std::vector<std::string> fields;
     if (!getPowerStatusFields(fields))
@@ -796,7 +964,7 @@ bool PegasusPPBADV3::CyclePower()
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::SetUSBPort(size_t port, bool enabled)
+bool PPBADV3::SetUSBPort(size_t port, bool enabled)
 {
     return setUSBPortEnabled(port, enabled);
 }
@@ -807,7 +975,7 @@ bool PegasusPPBADV3::SetUSBPort(size_t port, bool enabled)
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-IPState PegasusPPBADV3::MoveAbsFocuser(uint32_t targetTicks)
+IPState PPBADV3::MoveAbsFocuser(uint32_t targetTicks)
 {
     Message command("SM:%u", targetTicks);
     Message response = sendRequest(command);
@@ -815,7 +983,7 @@ IPState PegasusPPBADV3::MoveAbsFocuser(uint32_t targetTicks)
 }
 
 //-----------------------------------------------------------------------------
-IPState PegasusPPBADV3::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
+IPState PPBADV3::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 {
     // The device does not echo a leading positive sign in its response.
     int32_t signedTicks = (dir == FOCUS_INWARD) ? -int32_t(ticks) : int32_t(ticks);
@@ -825,28 +993,28 @@ IPState PegasusPPBADV3::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::AbortFocuser()
+bool PPBADV3::AbortFocuser()
 {
     Message response = sendRequest(Message("SH"));
     return response == "SH:1";
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::ReverseFocuser(bool enabled)
+bool PPBADV3::ReverseFocuser(bool enabled)
 {
     Message command("SR:%d", enabled ? 1 : 0);
     return sendRequest(command) == command;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::SyncFocuser(uint32_t ticks)
+bool PPBADV3::SyncFocuser(uint32_t ticks)
 {
     Message command("SC:%u", ticks ? 1 : 0);
     return sendRequest(command) == command;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::SetFocuserBacklash(int32_t steps)
+bool PPBADV3::SetFocuserBacklash(int32_t steps)
 {
     // PPBADV3 doesn't have explicit backlash command in documentation
     // This would need to be handled in software
@@ -856,7 +1024,7 @@ bool PegasusPPBADV3::SetFocuserBacklash(int32_t steps)
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::SetFocuserBacklashEnabled(bool enabled)
+bool PPBADV3::SetFocuserBacklashEnabled(bool enabled)
 {
     // PPBADV3 doesn't have explicit backlash command in documentation
     INDI_UNUSED(enabled);
@@ -870,7 +1038,7 @@ bool PegasusPPBADV3::SetFocuserBacklashEnabled(bool enabled)
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states, char * names[], int n)
+bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states, char * names[], int n)
 {
     if (dev && !strcmp(dev, getDeviceName()))
     {
@@ -907,7 +1075,7 @@ bool PegasusPPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * 
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::ISNewNumber(const char * dev, const char * name, double values[], char * names[], int n)
+bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], char * names[], int n)
 {
     if (dev && !strcmp(dev, getDeviceName()))
     {
@@ -977,7 +1145,7 @@ bool PegasusPPBADV3::ISNewNumber(const char * dev, const char * name, double val
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::ISNewText(const char * dev, const char * name, char * texts[], char * names[], int n)
+bool PPBADV3::ISNewText(const char * dev, const char * name, char * texts[], char * names[], int n)
 {
     if (dev && !strcmp(dev, getDeviceName()))
     {
@@ -995,7 +1163,7 @@ bool PegasusPPBADV3::ISNewText(const char * dev, const char * name, char * texts
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::saveConfigItems(FILE * fp)
+bool PPBADV3::saveConfigItems(FILE * fp)
 {
     INDI::DefaultDevice::saveConfigItems(fp);
     FI::saveConfigItems(fp);
@@ -1010,13 +1178,19 @@ bool PegasusPPBADV3::saveConfigItems(FILE * fp)
     return true;
 }
 
+//-----------------------------------------------------------------------------
+void PPBADV3::simulationTriggered(bool enabled)
+{
+    m_tty = enabled ? static_cast<Tty*>(&m_simTty.value()) : static_cast<Tty*>(&m_serialTty.value());
+}
+
 
 //////////////////////////////////////////////////////////////////////
 /// Timer
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-void PegasusPPBADV3::TimerHit()
+void PPBADV3::TimerHit()
 {
     if (!isConnected() || setupComplete == false)
     {
@@ -1039,140 +1213,11 @@ void PegasusPPBADV3::TimerHit()
 
 
 //////////////////////////////////////////////////////////////////////
-/// Command Processing
-//////////////////////////////////////////////////////////////////////
-
-//-----------------------------------------------------------------------------
-bool PegasusPPBADV3::sendCommand(const Message &command)
-{
-    LOGF_DEBUG("CMD <%s>", command.c_str());
-    if (isSimulation())
-        return true;
-
-    int status = writeCommand(command);
-    bool ok = status == TTY_OK;
-    if (!ok)
-    {
-        char errorMessage[MAXRBUF];
-        tty_error_msg(status, errorMessage, MAXRBUF);
-        LOGF_ERROR("Serial write error: %s", errorMessage);
-    }
-    return ok;
-}
-
-//-----------------------------------------------------------------------------
-PegasusPPBADV3::Message PegasusPPBADV3::sendRequest(const Message& command)
-{
-    LOGF_DEBUG("CMD <%s>", command.c_str());
-
-    if (isSimulation())
-    {
-        // TODO: Add missing simulation responses
-        if (command == "PV")
-            return Message("PV:1.1");
-        else
-            return command;
-    }
-
-    Message response;
-    int status = 0;
-    bool isReading = false;
-
-    for (int i = 0; i < 2; i++)
-    {
-        isReading = false;
-        status = writeCommand(command);
-        if (status != TTY_OK)
-            continue;
-
-        isReading = true;
-        status = readResponse(response);
-        if (status != TTY_OK)
-            continue;
-
-        LOGF_DEBUG("RES <%s>", response.c_str());
-        return response;
-    }
-
-    logSerialFailure(status, isReading);
-    response.fail(status);
-    return response;
-}
-
-//-----------------------------------------------------------------------------
-int PegasusPPBADV3::writeCommand(const Message &command)
-{
-    int nbytes_written = 0;
-    tcflush(PortFD, TCIOFLUSH);
-    return tty_write(PortFD, command.c_str(), command.size() + sizeof('\n'), &nbytes_written);
-}
-
-//-----------------------------------------------------------------------------
-int PegasusPPBADV3::readResponse(PegasusPPBADV3::Message& response)
-{
-    int nbytes_read = 0;
-    int status = tty_nread_section(PortFD, response.data(), response.capacity(), stopChar, PEGASUS_TIMEOUT, &nbytes_read);
-    tcflush(PortFD, TCIOFLUSH);
-    if (status != TTY_OK)
-        response.fail(status);
-    response.finish(nbytes_read);
-    return status;
-}
-
-//-----------------------------------------------------------------------------
-void PegasusPPBADV3::logSerialFailure(int ttyErrorCode, bool wasReading)
-{
-    char errorMessage[MAXRBUF];
-    tty_error_msg(ttyErrorCode, errorMessage, MAXRBUF);
-    if (wasReading)
-        LOGF_ERROR("Serial read error: %s", errorMessage);
-    else
-        LOGF_ERROR("Serial write error: %s", errorMessage);
-}
-
-//-----------------------------------------------------------------------------
-std::vector<std::string> PegasusPPBADV3::split(const std::string &input, const std::string &regex)
-{
-    // passing -1 as the submatch index parameter performs splitting
-    std::regex re(regex);
-    std::sregex_token_iterator
-    first{input.begin(), input.end(), re, -1},
-          last;
-    return {first, last};
-}
-
-//-----------------------------------------------------------------------------
-bool PegasusPPBADV3::sensorUpdated(const std::vector<std::string> &result, uint8_t start, uint8_t count)
-{
-    if (lastSensorData.empty())
-        return true;
-
-    uint8_t end = start + count;
-    for (uint8_t index = start; index < end; index++)
-    {
-        if (index >= lastSensorData.size() || result[index] != lastSensorData[index])
-            return true;
-    }
-
-    return false;
-}
-
-//-----------------------------------------------------------------------------
-bool PegasusPPBADV3::stepperUpdated(const std::vector<std::string> &result, uint8_t index)
-{
-    if (lastStepperData.empty())
-        return true;
-
-    return index >= lastStepperData.size() || result[index] != lastStepperData[index];
-}
-
-
-//////////////////////////////////////////////////////////////////////
 /// Reboot
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::reboot()
+bool PPBADV3::reboot()
 {
     return sendCommand(Message("PF"));
 }
@@ -1183,7 +1228,7 @@ bool PegasusPPBADV3::reboot()
 //////////////////////////////////////////////////////////////////////
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::initProperties()
+bool PPBADV3::initProperties()
 {
     INDI::DefaultDevice::initProperties();
 
@@ -1226,9 +1271,9 @@ bool PegasusPPBADV3::initProperties()
     if (PI::USBPortLabelsTP.size() >= USB_COUNT)
     {
         char label[16];
-        for (int i=0; i<USB_COUNT; ++i)
+        for (int i = 0; i < USB_COUNT; ++i)
         {
-            snprintf(label, sizeof(label), "USB Port %d", i+1);
+            snprintf(label, sizeof(label), "USB Port %d", i + 1);
             PI::USBPortLabelsTP[i].setLabel(label);
         }
     }
@@ -1250,10 +1295,10 @@ bool PegasusPPBADV3::initProperties()
 
     // Power on Boot
     // TODO: Initialize states with PS command result
-    for (int i=0; i<POWER_PORT_COUNT; ++i)
+    for (int i = 0; i < POWER_PORT_COUNT; ++i)
     {
-        snprintf(name, sizeof(name), "POWER_PORT_%d", i+1);
-        snprintf(label, sizeof(label), "Power Port %d", i+1);
+        snprintf(name, sizeof(name), "POWER_PORT_%d", i + 1);
+        snprintf(label, sizeof(label), "Power Port %d", i + 1);
         PowerOnBootSP[i].fill(name, label, ISS_ON);
     }
     PowerOnBootSP.fill(getDeviceName(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
@@ -1263,10 +1308,10 @@ bool PegasusPPBADV3::initProperties()
     AutoDewAggNP.fill(getDeviceName(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
     // Auto Dew Aggressiveness per Port
-    for (int i=0; i<DEW_HEATER_COUNT; ++i)
+    for (int i = 0; i < DEW_HEATER_COUNT; ++i)
     {
-        snprintf(name, sizeof(name), "AUTO_DEW_AGG_%d", i+1);
-        snprintf(label, sizeof(label), "Port %d (1-10)", i+1);
+        snprintf(name, sizeof(name), "AUTO_DEW_AGG_%d", i + 1);
+        snprintf(label, sizeof(label), "Port %d (1-10)", i + 1);
         AutoDewAggPerPortNP[i].fill(name, label, "%.f", 1, 10, 1, 5);
     }
     AutoDewAggPerPortNP.fill(getDeviceName(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
@@ -1284,18 +1329,24 @@ bool PegasusPPBADV3::initProperties()
     FirmwareTP.fill(getDeviceName(), "FIRMWARE_INFO", "Firmware", FIRMWARE_TAB, IP_RO, 60, IPS_IDLE);
 
     // Serial Connection
+    // TODO: Who deletes this?
     serialConnection = new Connection::Serial(this);
     serialConnection->registerHandshake([&]()
     {
-        return Handshake();
+        return handshake();
     });
     registerConnection(serialConnection);
+    m_serialTty.emplace(getDeviceName(), serialConnection->getPortFD());
+    m_simTty.emplace(getDeviceName());
+
+    // Simluation
+    simulationTriggered(isSimulation());
 
     return true;
 }
 
 //-----------------------------------------------------------------------------
-bool PegasusPPBADV3::updateProperties()
+bool PPBADV3::updateProperties()
 {
     INDI::DefaultDevice::updateProperties();
 
@@ -1361,3 +1412,5 @@ bool PegasusPPBADV3::updateProperties()
 
     return true;
 }
+
+} // namespace PegasusAstro

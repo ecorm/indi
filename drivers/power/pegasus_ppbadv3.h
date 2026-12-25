@@ -38,14 +38,140 @@ namespace Connection
 class Serial;
 }
 
+namespace PegasusAstro
+{
+
+//----------------------------------------------------------------------------------------------
+class Message
+{
+    public:
+        static constexpr unsigned capacity()
+        {
+            return m_capacity;
+        }
+
+        Message();
+
+        template <typename... Args>
+        explicit Message(const char *fmtOrCmd, Args &&...args)
+        {
+            if constexpr (sizeof...(Args) == 0)
+            {
+                strncpy(m_buffer.data(), fmtOrCmd, m_capacity + 1);
+                m_size = strlen(fmtOrCmd);
+            }
+            else
+            {
+                m_size = snprintf(m_buffer.data(), m_capacity + 1, fmtOrCmd, std::forward<Args>(args)...);
+            }
+
+            m_buffer[m_size] = '\n';
+        }
+
+        bool ok() const;
+
+        int status() const;
+
+        unsigned size() const;
+
+        const char *c_str() const;
+
+        char *data();
+
+        void finish(int bytesRead);
+
+        void fail(int ttyErrorCode);
+
+        bool operator==(const char *str) const;
+
+        bool operator!=(const char *str) const;
+
+        bool operator==(const Message &rhs) const;
+
+        bool operator!=(const Message &rhs) const;
+
+    private:
+        // Device line limit is 79 characters. Add an extra character in buffer for
+        // newline and another for nul terminator.
+        // TODO: Move framing details to SerialTty class
+        static constexpr unsigned m_capacity = 79;
+        std::array < char, m_capacity + 2 > m_buffer = {0};
+        int m_size = 0; // Size excludes newline
+};
+
+
+//----------------------------------------------------------------------------------------------
+class Tty
+{
+    public:
+        explicit Tty(const char *deviceName) : m_deviceName(deviceName) {}
+
+        virtual ~Tty() = default;
+
+        virtual Message handshake(const Message &command) = 0;
+
+        virtual Message request(const Message &command) = 0;
+
+        virtual int send(const Message &command) = 0;
+
+    protected:
+        const char *getDeviceName()
+        {
+            return m_deviceName;
+        }
+
+        const char *m_deviceName = "unknown";
+};
+
+//----------------------------------------------------------------------------------------------
+class SerialTty : public Tty
+{
+    public:
+        SerialTty(const char *deviceName, int portFD);
+
+        Message handshake(const Message &command) override;
+
+        Message request(const Message &command) override;
+
+        int send(const Message &command) override;
+
+    private:
+        using Base = Tty;
+
+        int writeCommand(const Message &command);
+        int readResponse(Message &response);
+        void logSerialFailure(int ttyErrorCode, bool wasReading);
+
+        static constexpr int kTimeout = 3;
+        int m_fd{0};
+        int m_sentinel{'\r'};
+};
+
+//----------------------------------------------------------------------------------------------
+class SimTty : public Tty
+{
+    public:
+        explicit SimTty(const char *deviceName);
+
+        Message handshake(const Message &command) override;
+
+        Message request(const Message &command) override;
+
+        int send(const Message &command) override;
+
+    private:
+        using Base = Tty;
+};
+
 //-----------------------------------------------------------------------------
-class PegasusPPBADV3 : public INDI::DefaultDevice,
+class PPBADV3 :
+    public INDI::DefaultDevice,
     public INDI::FocuserInterface,
     public INDI::WeatherInterface,
     public INDI::PowerInterface
 {
     public:
-        PegasusPPBADV3();
+        PPBADV3();
 
         virtual bool initProperties() override;
         virtual bool updateProperties() override;
@@ -57,6 +183,7 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
     protected:
         const char *getDefaultName() override;
         virtual bool saveConfigItems(FILE *fp) override;
+        virtual void simulationTriggered(bool enabled) override;
 
         // Event loop
         virtual void TimerHit() override;
@@ -92,10 +219,6 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         static constexpr const int USB_COUNT = 6;
         static constexpr const int POWER_REPORT_SIZE = 1 + POWER_PORT_COUNT + DEW_HEATER_COUNT + ADJUSTABLE_COUNT;
 
-
-        class Message;
-        class Tty;
-
         struct PowerStatus
         {
             std::array<uint8_t, POWER_PORT_COUNT> powerDutyCycle = {0};
@@ -104,16 +227,20 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
             std::array<bool, ADJUSTABLE_COUNT> adjustableEnabled = {0};
 
             PowerStatus();
-            PowerStatus(const std::vector<std::string>& powerReport);
+            PowerStatus(const std::vector<std::string> &powerReport);
         };
 
-        bool Handshake();
+        // Device Communications
+        bool handshake();
+        bool sendCommand(const Message &command);
+        Message sendRequest(const Message &command);
+        std::vector<std::string> split(const std::string &input, const std::string &regex);
 
         // Get Data
         bool setupParams();
         bool sendFirmware();
         bool getSensorData();
-        bool getPowerStatusFields(std::vector<std::string>& fields);
+        bool getPowerStatusFields(std::vector<std::string> &fields);
         bool getAdjusterData();
         bool getPowerData();
         bool getStepperData();
@@ -121,7 +248,6 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         bool getUSBStatus();
         bool getInputVoltageCurrentData();
         bool getEnvironmentalData();
-        std::vector<std::string> split(const std::string &input, const std::string &regex);
 
         // Device Control
         bool reboot();
@@ -151,24 +277,11 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
         bool setFocuserCurrentLimit(uint16_t value);
         bool setFocuserHoldTorque(bool enabled);
 
-        // Command processing
-        bool sendCommand(const Message &command);
-        Message sendRequest(const Message &command);
-        int writeCommand(const Message &command);
-        int readResponse(Message& response);
-        void logSerialFailure(int ttyErrorCode, bool wasReading);
-
-        /**
-         * @return Return true if sensor data different from last data
-         */
-        bool sensorUpdated(const std::vector<std::string> &result, uint8_t start, uint8_t count);
-
         /**
          * @return Return true if stepper data different from last data.
          */
         bool stepperUpdated(const std::vector<std::string> &result, uint8_t index);
 
-        int PortFD { -1 };
         bool setupComplete { false };
 
         Connection::Serial *serialConnection { nullptr };
@@ -232,17 +345,21 @@ class PegasusPPBADV3 : public INDI::DefaultDevice,
             FIRMWARE_UPTIME
         };
 
+        std::optional<SerialTty> m_serialTty;
+        std::optional<SimTty> m_simTty;
+        Tty *m_tty{nullptr};
         std::vector<std::string> lastSensorData, lastAdjusterData, lastPowerData,
-                                 lastStepperData, lastAutoDewData, lastVRData, lastESData;
+            lastStepperData, lastAutoDewData, lastVRData, lastESData;
         PowerStatus lastPowerStatus;
         std::array<std::optional<uint8_t>, ADJUSTABLE_COUNT> lastAdjustableVolts;
         std::array<std::optional<bool>, ADJUSTABLE_COUNT> lastAdjustableEnabledState;
         bool focusMotorRunning { false };
         char stopChar { '\r' };
 
-        static constexpr const uint8_t PEGASUS_TIMEOUT {3};
         static constexpr const char *ENVIRONMENT_TAB {"Environment"};
         static constexpr const char *POWER_TAB {"Power"};
         static constexpr const char *DEW_TAB {"Dew"};
         static constexpr const char *FIRMWARE_TAB {"Firmware"};
 };
+
+} // namespace PegasusAstro
