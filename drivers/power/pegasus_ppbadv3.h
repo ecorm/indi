@@ -47,7 +47,7 @@ class Message
     public:
         static constexpr unsigned capacity()
         {
-            return m_capacity;
+            return kCapacity;
         }
 
         Message();
@@ -57,15 +57,13 @@ class Message
         {
             if constexpr (sizeof...(Args) == 0)
             {
-                strncpy(m_buffer.data(), fmtOrCmd, m_capacity + 1);
+                strncpy(m_buffer.data(), fmtOrCmd, kCapacity + sizeof('\0'));
                 m_size = strlen(fmtOrCmd);
             }
             else
             {
-                m_size = snprintf(m_buffer.data(), m_capacity + 1, fmtOrCmd, std::forward<Args>(args)...);
+                m_size = snprintf(m_buffer.data(), kCapacity + sizeof('\0'), fmtOrCmd, std::forward<Args>(args)...);
             }
-
-            m_buffer[m_size] = '\n';
         }
 
         bool ok() const;
@@ -78,7 +76,7 @@ class Message
 
         char *data();
 
-        void finish(int bytesRead);
+        void setSize(int n);
 
         void fail(int ttyErrorCode);
 
@@ -91,12 +89,11 @@ class Message
         bool operator!=(const Message &rhs) const;
 
     private:
-        // Device line limit is 79 characters. Add an extra character in buffer for
-        // newline and another for nul terminator.
-        // TODO: Move framing details to SerialTty class
-        static constexpr unsigned m_capacity = 79;
-        std::array < char, m_capacity + 2 > m_buffer = {0};
-        int m_size = 0; // Size excludes newline
+        // Device line limit is 79 characters.
+        static constexpr unsigned kCapacity = 79;
+        static constexpr unsigned kBufferSize = kCapacity + sizeof('\r') + sizeof('\n') + sizeof('\0');
+        std::array<char, kBufferSize> m_buffer = {0};
+        int m_size = 0;
 };
 
 
@@ -106,7 +103,7 @@ class Tty
     public:
         Tty(const char *deviceName, int portFD);
 
-        Message handshake(const Message &command);
+        void clear();
 
         Message request(const Message &command);
 
@@ -121,7 +118,6 @@ class Tty
         static constexpr int kTimeout = 3;
         const char *m_deviceName{nullptr};
         int m_fd{0};
-        int m_sentinel{'\r'};
 };
 
 //-----------------------------------------------------------------------------

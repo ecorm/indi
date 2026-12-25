@@ -83,14 +83,9 @@ char *Message::data()
     return m_buffer.data();
 }
 
-void Message::finish(int bytesRead)
+void Message::setSize(int n)
 {
-    auto end = std::remove_if(m_buffer.begin(), m_buffer.begin() + bytesRead,
-                              [](char c)
-    {
-        return std::isspace(c);
-    });
-    m_size = std::distance(m_buffer.begin(), end);
+    m_size = n;
     m_buffer[m_size] = '\0';
 }
 
@@ -131,41 +126,13 @@ Tty::Tty(const char *deviceName, int portFD)
 {}
 
 //-----------------------------------------------------------------------------
-Message Tty::handshake(const Message &command)
+void Tty::clear()
 {
     // Consume any leftover read bytes from previous session.
-    char buffer[MAXRBUF] = {0};
+    char buffer[MAXRBUF];
     int nbytes_read = 0;
     tty_read(m_fd, buffer, MAXRBUF, 0, &nbytes_read);
     tcflush(m_fd, TCIOFLUSH);
-
-    Message response;
-
-    if (int status = send(command); status != TTY_OK)
-    {
-        response.fail(status);
-        return response;
-    }
-
-    // Detect the line ending used by the device. Try carriage return first.
-    if (int status = readResponse(response); status != TTY_OK)
-    {
-        // Try newline as the stop character
-        if (status == TTY_OVERFLOW || status == TTY_TIME_OUT)
-        {
-            m_sentinel = '\n';
-            status = readResponse(response);
-        }
-
-        if (status != TTY_OK)
-        {
-            response.fail(status);
-            return response;
-        }
-    }
-    LOGF_DEBUG("RES <%s>", response.c_str());
-
-    return response;
 }
 
 //----------------------------------------------------------------------------------------------
@@ -217,20 +184,39 @@ int Tty::send(const Message &command)
 //----------------------------------------------------------------------------------------------
 int Tty::writeCommand(const Message &command)
 {
-    int nbytes_written = 0;
+    int count = 0;
     tcflush(m_fd, TCIOFLUSH);
-    return tty_write(m_fd, command.c_str(), command.size() + sizeof('\n'), &nbytes_written);
+
+    // Intrusively append the line ending directly to the message buffer.
+    auto &message = const_cast<Message &>(command);
+    char *end = message.data() + message.size();
+    char *pos = end;
+    *pos++ = '\r';
+    *pos++ = '\n';
+
+    int status = tty_write(m_fd, command.c_str(), command.size() + sizeof('\r') + sizeof('\n'), &count);
+
+    // Remove the temporary line ending
+    *end++ = '\0';
+    *end = '\0';
+
+    return status;
 }
 
 //----------------------------------------------------------------------------------------------
 int Tty::readResponse(Message &response)
 {
-    int nbytes_read = 0;
-    int status = tty_nread_section(m_fd, response.data(), response.capacity(), m_sentinel, kTimeout, &nbytes_read);
+    int count = 0;
+    int status = tty_nread_section(m_fd, response.data(), response.capacity(), '\n', kTimeout, &count);
     tcflush(m_fd, TCIOFLUSH);
     if (status != TTY_OK)
         response.fail(status);
-    response.finish(nbytes_read);
+
+    // Strip carriage return
+    if (count > 0 && response.data()[count - 1] == '\r')
+        --count;
+
+    response.setSize(count);
     return status;
 }
 
@@ -310,7 +296,8 @@ const char * PPBADV3::getDefaultName()
 bool PPBADV3::handshake()
 {
     m_tty.emplace(getDeviceName(), serialConnection->getPortFD());
-    Message response = m_tty->handshake(Message("P#"));
+
+    Message response = m_tty->request(Message("P#"));
 
     // Check device identification
     if (strstr(response.c_str(), "PPBADV3") == nullptr)
