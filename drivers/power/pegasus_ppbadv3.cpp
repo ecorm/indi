@@ -121,17 +121,17 @@ bool Message::operator!=(const Message &rhs) const
 
 
 //==============================================================================================
-// SerialTty
+// Tty
 //==============================================================================================
 
 //----------------------------------------------------------------------------------------------
-SerialTty::SerialTty(const char *deviceName, int portFD)
-    : Base(deviceName),
+Tty::Tty(const char *deviceName, int portFD)
+    : m_deviceName(deviceName),
       m_fd(portFD)
 {}
 
 //-----------------------------------------------------------------------------
-Message SerialTty::handshake(const Message &command)
+Message Tty::handshake(const Message &command)
 {
     // Consume any leftover read bytes from previous session.
     char buffer[MAXRBUF] = {0};
@@ -169,7 +169,7 @@ Message SerialTty::handshake(const Message &command)
 }
 
 //----------------------------------------------------------------------------------------------
-Message SerialTty::request(const Message &command)
+Message Tty::request(const Message &command)
 {
     LOGF_DEBUG("CMD <%s>", command.c_str());
 
@@ -193,29 +193,29 @@ Message SerialTty::request(const Message &command)
         return response;
     }
 
-    logSerialFailure(status, isReading);
+    logFailure(status, isReading);
     response.fail(status);
     return response;
 }
 
 //----------------------------------------------------------------------------------------------
-int SerialTty::send(const Message &command)
+int Tty::send(const Message &command)
 {
     LOGF_DEBUG("CMD <%s>", command.c_str());
 
-    int status = writeCommand(command);
-    bool ok = status == TTY_OK;
-    if (!ok)
+    if (int status = writeCommand(command); status != TTY_OK)
     {
         char errorMessage[MAXRBUF];
         tty_error_msg(status, errorMessage, MAXRBUF);
         LOGF_ERROR("Serial write error: %s", errorMessage);
+        return status;
     }
-    return ok;
+
+    return TTY_OK;
 }
 
 //----------------------------------------------------------------------------------------------
-int SerialTty::writeCommand(const Message &command)
+int Tty::writeCommand(const Message &command)
 {
     int nbytes_written = 0;
     tcflush(m_fd, TCIOFLUSH);
@@ -223,7 +223,7 @@ int SerialTty::writeCommand(const Message &command)
 }
 
 //----------------------------------------------------------------------------------------------
-int SerialTty::readResponse(Message &response)
+int Tty::readResponse(Message &response)
 {
     int nbytes_read = 0;
     int status = tty_nread_section(m_fd, response.data(), response.capacity(), m_sentinel, kTimeout, &nbytes_read);
@@ -235,7 +235,7 @@ int SerialTty::readResponse(Message &response)
 }
 
 //----------------------------------------------------------------------------------------------
-void SerialTty::logSerialFailure(int ttyErrorCode, bool wasReading)
+void Tty::logFailure(int ttyErrorCode, bool wasReading)
 {
     char errorMessage[MAXRBUF];
     tty_error_msg(ttyErrorCode, errorMessage, MAXRBUF);
@@ -245,44 +245,10 @@ void SerialTty::logSerialFailure(int ttyErrorCode, bool wasReading)
         LOGF_ERROR("Serial write error: %s", errorMessage);
 }
 
-
-//==============================================================================================
-// SimTty
-//==============================================================================================
-
 //----------------------------------------------------------------------------------------------
-SimTty::SimTty(const char *deviceName) : Base(deviceName) {}
-
-//-----------------------------------------------------------------------------
-Message SimTty::handshake(const Message &command)
+const char *Tty::getDeviceName()
 {
-    INDI_UNUSED(command);
-    return Message("P#:PPBADV3");
-}
-
-//----------------------------------------------------------------------------------------------
-Message SimTty::request(const Message &command)
-{
-    LOGF_DEBUG("CMD <%s>", command.c_str());
-
-    // TODO: Add missing simulation responses
-
-    Message response;
-
-    if (command == "PV")
-        response = Message("PV:1.1");
-    else
-        response = command;
-
-    LOGF_DEBUG("RES <%s>", response.c_str());
-    return response;
-}
-
-//----------------------------------------------------------------------------------------------
-int SimTty::send(const Message &command)
-{
-    LOGF_DEBUG("CMD <%s>", command.c_str());
-    return TTY_OK;
+    return m_deviceName;
 }
 
 
@@ -343,6 +309,7 @@ const char * PPBADV3::getDefaultName()
 //-----------------------------------------------------------------------------
 bool PPBADV3::handshake()
 {
+    m_tty.emplace(getDeviceName(), serialConnection->getPortFD());
     Message response = m_tty->handshake(Message("P#"));
 
     // Check device identification
@@ -1178,12 +1145,6 @@ bool PPBADV3::saveConfigItems(FILE * fp)
     return true;
 }
 
-//-----------------------------------------------------------------------------
-void PPBADV3::simulationTriggered(bool enabled)
-{
-    m_tty = enabled ? static_cast<Tty*>(&m_simTty.value()) : static_cast<Tty*>(&m_serialTty.value());
-}
-
 
 //////////////////////////////////////////////////////////////////////
 /// Timer
@@ -1336,11 +1297,6 @@ bool PPBADV3::initProperties()
         return handshake();
     });
     registerConnection(serialConnection);
-    m_serialTty.emplace(getDeviceName(), serialConnection->getPortFD());
-    m_simTty.emplace(getDeviceName());
-
-    // Simluation
-    simulationTriggered(isSimulation());
 
     return true;
 }

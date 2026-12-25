@@ -104,63 +104,33 @@ class Message
 class Tty
 {
     public:
-        explicit Tty(const char *deviceName) : m_deviceName(deviceName) {}
+        Tty(const char *deviceName, int portFD);
 
-        virtual ~Tty() = default;
+        Message handshake(const Message &command);
 
-        virtual Message handshake(const Message &command) = 0;
+        Message request(const Message &command);
 
-        virtual Message request(const Message &command) = 0;
-
-        virtual int send(const Message &command) = 0;
-
-    protected:
-        const char *getDeviceName()
-        {
-            return m_deviceName;
-        }
-
-        const char *m_deviceName = "unknown";
-};
-
-//----------------------------------------------------------------------------------------------
-class SerialTty : public Tty
-{
-    public:
-        SerialTty(const char *deviceName, int portFD);
-
-        Message handshake(const Message &command) override;
-
-        Message request(const Message &command) override;
-
-        int send(const Message &command) override;
+        int send(const Message &command);
 
     private:
-        using Base = Tty;
-
         int writeCommand(const Message &command);
         int readResponse(Message &response);
-        void logSerialFailure(int ttyErrorCode, bool wasReading);
+        void logFailure(int ttyErrorCode, bool wasReading);
+        const char *getDeviceName();
 
         static constexpr int kTimeout = 3;
+        const char *m_deviceName{nullptr};
         int m_fd{0};
         int m_sentinel{'\r'};
 };
 
-//----------------------------------------------------------------------------------------------
-class SimTty : public Tty
+//-----------------------------------------------------------------------------
+class PowerBoxInterface
 {
     public:
-        explicit SimTty(const char *deviceName);
-
-        Message handshake(const Message &command) override;
-
-        Message request(const Message &command) override;
-
-        int send(const Message &command) override;
-
-    private:
-        using Base = Tty;
+        virtual std::string queryDeviceId();
+        virtual std::string queryFirmware();
+        virtual std::string queryPowerPortStatus();
 };
 
 //-----------------------------------------------------------------------------
@@ -183,7 +153,6 @@ class PPBADV3 :
     protected:
         const char *getDefaultName() override;
         virtual bool saveConfigItems(FILE *fp) override;
-        virtual void simulationTriggered(bool enabled) override;
 
         // Event loop
         virtual void TimerHit() override;
@@ -345,9 +314,7 @@ class PPBADV3 :
             FIRMWARE_UPTIME
         };
 
-        std::optional<SerialTty> m_serialTty;
-        std::optional<SimTty> m_simTty;
-        Tty *m_tty{nullptr};
+        std::optional<Tty> m_tty;
         std::vector<std::string> lastSensorData, lastAdjusterData, lastPowerData,
             lastStepperData, lastAutoDewData, lastVRData, lastESData;
         PowerStatus lastPowerStatus;
