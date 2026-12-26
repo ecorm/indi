@@ -28,11 +28,12 @@
 #include "indifocuserinterface.h"
 #include "indiweatherinterface.h"
 #include "indipowerinterface.h"
+
 #include <array>
-#include <charconv>
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 
 //-----------------------------------------------------------------------------
 namespace Connection
@@ -42,6 +43,24 @@ class Serial;
 
 namespace PegasusAstro
 {
+
+//----------------------------------------------------------------------------------------------
+class MessageCode
+{
+    public:
+        MessageCode(const char *prefix);
+
+        MessageCode(std::string prefix);
+
+        MessageCode(const char *prefix, unsigned channel);
+
+        MessageCode(std::string prefix, unsigned channel);
+
+        std::string&& str() &&;
+
+    private:
+        std::string m_str;
+};
 
 //----------------------------------------------------------------------------------------------
 class Message
@@ -55,18 +74,11 @@ class Message
         Message();
 
         template <typename... Args>
-        explicit Message(const char *fmtOrCmd, Args &&...args)
-        {
-            if constexpr (sizeof...(Args) == 0)
-            {
-                strncpy(m_buffer.data(), fmtOrCmd, kCapacity + sizeof('\0'));
-                m_size = strlen(fmtOrCmd);
-            }
-            else
-            {
-                m_size = snprintf(m_buffer.data(), kCapacity + sizeof('\0'), fmtOrCmd, std::forward<Args>(args)...);
-            }
-        }
+        Message(MessageCode code, Args &&...args);
+
+        const std::string & code() const;
+
+        void setCode(std::string code);
 
         bool ok() const;
 
@@ -84,6 +96,17 @@ class Message
 
         void fail(int ttyErrorCode);
 
+        Message& operator<<(bool flag);
+
+        Message& operator<<(char c);
+
+        template <typename T, std::enable_if_t<std::is_integral_v<T>, bool> = 0>
+        Message& operator<<(T number);
+
+        Message& operator<<(float x);
+
+        Message& operator<<(std::string_view sv);
+
         bool operator==(const char *str) const;
 
         bool operator!=(const char *str) const;
@@ -96,9 +119,14 @@ class Message
         // Device line limit is 79 characters.
         static constexpr unsigned kCapacity = 79;
         static constexpr unsigned kBufferSize = kCapacity + sizeof('\r') + sizeof('\n') + sizeof('\0');
+        static constexpr char kDelimiter = ':';
+
+        template <typename T>
+        void putNumber(T number);
 
         std::array<char, kBufferSize> m_buffer = {0};
         int m_size = 0;
+        std::string m_code;
 };
 
 //----------------------------------------------------------------------------------------------
@@ -106,7 +134,9 @@ class Parser
 {
     public:
         // The message must outlive the parser and returned views.
-        Parser(const char *commandCode, const Message &response);
+        explicit Parser(const Message &response);
+
+        // TODO: Extraction operators
 
         bool nextFlag();
 
@@ -120,7 +150,7 @@ class Parser
 
         bool ok() const;
 
-        const char * commandCode() const;
+        const std::string& commandCode() const;
 
         const char * response() const;
 
@@ -132,8 +162,7 @@ class Parser
         void fail(const char* error);
 
         std::string_view m_text;
-        const char *m_commandCode = nullptr;
-        const char *m_response = nullptr;
+        const Message* m_response = nullptr;
         const char *m_error = nullptr;
         bool m_done = false;
 };
@@ -269,7 +298,7 @@ class PPBADV3 :
         bool setAutoDewEnabled(unsigned channel, bool enabled);
         bool setGlobalAutoDewAgg(unsigned value);
         bool setAutoDewAgg(double values[], unsigned n);
-        bool setDewDutyCycle(unsigned id, unsigned percent);
+        bool setDewDutyCycle(unsigned channel, unsigned percent);
 
         // USB
         bool setUsbEnabled(unsigned channel, bool enabled);

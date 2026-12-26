@@ -26,14 +26,16 @@
 #include "indicom.h"
 #include "connectionplugins/connectionserial.h"
 
-#include <array>
+#include <charconv>
 #include <cmath>
-#include <memory>
-#include <termios.h>
+#include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <limits>
+#include <memory>
 #include <string>
+#include <termios.h>
 #include <sys/ioctl.h>
-#include <math.h>
 
 namespace
 {
@@ -50,10 +52,74 @@ namespace PegasusAstro
 {
 
 //==============================================================================================
+// MessageCode
+//==============================================================================================
+
+MessageCode::MessageCode(const char *prefix)
+    : m_str(prefix)
+{}
+
+MessageCode::MessageCode(std::string prefix)
+    : m_str(std::move(prefix))
+{}
+
+MessageCode::MessageCode(const char *prefix, unsigned channel)
+    : MessageCode(std::string(prefix), channel)
+{}
+
+MessageCode::MessageCode(std::string prefix, unsigned channel)
+{
+    using Limits = std::numeric_limits<std::uint8_t>;
+    if (channel + 1 > Limits::max())
+        throw std::out_of_range("MessageCode channel out of range");
+
+    auto prefixSize = prefix.size();
+    auto port = static_cast<std::uint8_t>(channel + 1u);
+
+    m_str = std::move(prefix);
+    m_str.resize(prefixSize + Limits::digits10 + 1);
+
+    char *first = m_str.data() + prefixSize;
+    char *last = m_str.data() + m_str.size();
+    char *ptr = std::to_chars(first, last, port).ptr;
+    auto digitCount = std::distance(first, ptr);
+    m_str.resize(prefixSize + digitCount);
+}
+
+std::string &&MessageCode::str()&& {return std::move(m_str);}
+
+
+//==============================================================================================
 // Message
 //==============================================================================================
 
 Message::Message() = default;
+
+template <typename... Args>
+Message::Message(MessageCode code, Args &&...args)
+    : m_code(std::move(code).str())
+{
+    if (m_code.size() <= capacity())
+    {
+        m_code.copy(m_buffer.data(), capacity());
+        m_size += m_code.size();
+
+        if constexpr (sizeof...(Args) != 0)
+        {
+            (*this << ... << args);
+        }
+    }
+}
+
+const std::string &Message::code() const
+{
+    return m_code;
+}
+
+void Message::setCode(std::string code)
+{
+    m_code = std::move(code);
+}
 
 bool Message::ok() const
 {
@@ -96,6 +162,45 @@ void Message::fail(int ttyErrorCode)
     m_size = ttyErrorCode;
 }
 
+Message &Message::operator<<(bool flag)
+{
+    return *this << (flag ? '1' : 0);
+}
+
+Message &Message::operator<<(char c)
+{
+    if (size() + sizeof(kDelimiter) + sizeof(c) <= capacity())
+    {
+        m_buffer[m_size++] = kDelimiter;
+        m_buffer[m_size++] = c;
+    }
+    return *this;
+}
+
+template <typename T, std::enable_if_t<std::is_integral_v<T>, bool>>
+Message &Message::operator<<(T number)
+{
+    putNumber(number);
+    return *this;
+}
+
+Message &Message::operator<<(float x)
+{
+    putNumber(x);
+    return *this;
+}
+
+Message &Message::operator<<(std::string_view sv)
+{
+    if (size() + sizeof(kDelimiter) + sv.size() <= capacity())
+    {
+        m_buffer[m_size++] = kDelimiter;
+        sv.copy(m_buffer.data() + m_size, sv.size());
+        m_size += sv.size();
+    }
+    return *this;
+}
+
 bool Message::operator==(const char *str) const
 {
     return strncmp(c_str(), str, m_size) == 0;
@@ -116,17 +221,39 @@ bool Message::operator!=(const Message &rhs) const
     return strncmp(c_str(), rhs.c_str(), m_size) != 0;
 }
 
+template <typename T>
+void Message::putNumber(T number)
+{
+    unsigned oldSize = m_size;
+
+    if (size() + 2 > capacity())
+        return;
+
+    char *pos = m_buffer.data() + m_size;
+    char *end = m_buffer.data() + capacity();
+    *pos++ = kDelimiter;
+
+    auto [ptr, ec] = std::to_chars(pos, end, number);
+    if (ec != std::errc{})
+    {
+        m_buffer[oldSize] = '\0';
+        m_size = oldSize;
+        return;
+    }
+
+    m_size += std::distance(pos, ptr);
+}
+
 
 //==============================================================================================
 // Parser
 //==============================================================================================
 
-Parser::Parser(const char *commandCode, const Message &response)
+Parser::Parser(const Message &response)
     : m_text(response.c_str(), response.size()),
-      m_commandCode(commandCode),
-      m_response(response.c_str())
+      m_response(&response)
 {
-    if (nextText() != commandCode)
+    if (nextText() != response.code())
         fail("mismatched command code");
 }
 
@@ -195,14 +322,14 @@ bool Parser::ok() const
     return m_error == nullptr;
 }
 
-const char * Parser::commandCode() const
+const std::string &Parser::commandCode() const
 {
-    return m_commandCode;
+    return m_response->code();
 }
 
 const char * Parser::response() const
 {
-    return m_response;
+    return m_response->c_str();
 }
 
 const char * Parser::error() const
@@ -242,6 +369,7 @@ Message Tty::request(const Message &command)
     LOGF_DEBUG("CMD <%s>", command.c_str());
 
     Message response;
+    response.setCode(command.code());
     int status = 0;
     bool isReading = false;
 
@@ -410,7 +538,7 @@ bool PPBADV3::handshake()
 {
     m_tty.emplace(getDeviceName(), m_serialConnection->getPortFD());
 
-    Message response = m_tty->request(Message("P#"));
+    Message response = m_tty->request({"P#"});
 
     // Check device identification
     if (strstr(response.c_str(), "PPBADV3") == nullptr)
@@ -439,7 +567,10 @@ Message PPBADV3::sendRequest(const Message &command)
 bool PPBADV3::checkResponse(const Parser &fields)
 {
     if (!fields.ok())
-        LOGF_WARN("Invalid <%s> response to <%s> command: %s", fields.response(), fields.commandCode(), fields.error());
+    {
+        LOGF_WARN("Invalid <%s> response to <%s> command: %s",
+                  fields.response(), fields.commandCode().c_str(), fields.error());
+    }
     return fields.ok();
 }
 
@@ -451,32 +582,32 @@ bool PPBADV3::checkResponse(const Parser &fields)
 //-----------------------------------------------------------------------------
 bool PPBADV3::setPowerEnabled(unsigned channel, bool on)
 {
-    Message cmd("P%d:%d", channel + 1, on ? 100 : 0);
+    Message cmd({"P", channel}, on ? 100u : 0u);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setPowerLEDEnabled(bool enabled)
 {
-    Message cmd("PL:%d", enabled ? 1 : 0);
+    Message cmd("PL", enabled);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setAdjustableVoltage(unsigned channel, unsigned voltage)
 {
-    if (channel != 0 || voltage <= 1)
+    if (channel != 0u || voltage <= 1u)
         return false;
-    Message cmd("PJ:%d", voltage);
+    Message cmd("PJ", voltage);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setAdjustableEnabled(unsigned channel, bool enabled)
 {
-    if (channel != 0)
+    if (channel != 0u)
         return false;
-    Message cmd("PJ:%d", enabled ? 1 : 0);
+    Message cmd("PJ", enabled);
     return sendRequest(cmd) == cmd;
 }
 
@@ -484,14 +615,14 @@ bool PPBADV3::setAdjustableEnabled(unsigned channel, bool enabled)
 bool PPBADV3::setAutoDewEnabled(unsigned channel, bool enabled)
 {
     // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
-    Message cmd("ADW%d:%d", channel + 1, enabled ? 1 : 0);
+    Message cmd({"ADW", channel}, enabled);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setGlobalAutoDewAgg(unsigned value)
 {
-    Message cmd("DA:%d", value);
+    Message cmd("DA", value);
     return sendRequest(cmd) == cmd;
 }
 
@@ -501,54 +632,56 @@ bool PPBADV3::setAutoDewAgg(double values[], unsigned n)
     if (n < DEW_HEATER_COUNT)
         return false;
 
-    for (int i = 0; i < DEW_HEATER_COUNT; ++i)
+    bool ok = true;
+
+    for (unsigned channel = 0; channel < DEW_HEATER_COUNT; ++channel)
     {
-        Message cmd("DA%d:%.f", i + 1, values[i]);
-        if (sendRequest(cmd) != cmd)
-            return false;
+        Message cmd({"DA", channel}, static_cast<unsigned>(values[channel]));
+        ok = (sendRequest(cmd) == cmd) && ok;
     }
-    return true;
+
+    return ok;
 }
 
 //-----------------------------------------------------------------------------
-bool PPBADV3::setDewDutyCycle(unsigned id, unsigned percent)
+bool PPBADV3::setDewDutyCycle(unsigned channel, unsigned percent)
 {
-    Message cmd("D%d:%d", id, percent);
+    Message cmd({"D", channel}, percent);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setUsbEnabled(unsigned channel, bool enabled)
 {
-    Message cmd("U%d:%d", channel + 1, enabled ? 1 : 0);
+    Message cmd({"U", channel}, enabled);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setFocuserMaxSpeed(unsigned maxSpeed)
 {
-    Message cmd("SS:%d", maxSpeed);
+    Message cmd("SS", maxSpeed);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setFocuserMicrostepping(unsigned value)
 {
-    Message cmd("MSTEP:%d", value);
+    Message cmd("MSTEP", value);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setFocuserCurrentLimit(unsigned value)
 {
-    Message cmd("MCUR:%d", value);
+    Message cmd("MCUR", value);
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setFocuserHoldTorque(bool enabled)
 {
-    Message cmd("MHLD:%d", enabled ? 1 : 0);
+    Message cmd("MHLD", enabled);
     return sendRequest(cmd) == cmd;
 }
 
@@ -556,21 +689,21 @@ bool PPBADV3::setFocuserHoldTorque(bool enabled)
 bool PPBADV3::setPowerOnBoot(ISState *states, int n)
 {
     // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
-    static_assert(POWER_PORT_COUNT == 4);
-    int p1 = n >= 1 ? states[0] : 1;
-    int p2 = n >= 2 ? states[1] : 1;
-    int p3 = n >= 3 ? states[2] : 1;
-    int p4 = n >= 4 ? states[3] : 1;
-    int boost = n >= 5 ? states[4] : 1;
+    constexpr unsigned flagCount = POWER_PORT_COUNT + ADJUSTER_COUNT;
+    std::array<char, flagCount> mask = {1};
+    unsigned pos = 0;
+    mask.at(pos++) = '1';
 
-    Message cmd("PS:1%d%d%d%d%d", p1, p2, p3, p4, boost);
+    for (int channel = 0; channel < n; ++channel)
+        mask.at(pos++) = states[channel] ? '1' : '0';
+    Message cmd("PS", std::string_view(mask.data(), mask.size()));
     return sendRequest(cmd) == cmd;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::getPowerOnBoot()
 {
-    // UPBv3 stores power states, we'll read them during getSensorData
+    // Device stores power states, we'll read them during getSensorData
     return true;
 }
 
@@ -578,10 +711,10 @@ bool PPBADV3::getPowerOnBoot()
 bool PPBADV3::doCyclePower()
 {
     // Query which ports are currently on.
-    Message response = sendRequest(Message("PA"));
+    Message response = sendRequest({"PA"});
     if (!response.ok())
         return false;
-    Parser fields("PA", response);
+    Parser fields(response);
     auto status = PowerStatus::parse(fields);
     if (!checkResponse(fields))
         return false;
@@ -627,12 +760,12 @@ bool PPBADV3::doCyclePower()
 //-----------------------------------------------------------------------------
 bool PPBADV3::updateFirmwareVersion()
 {
-    Message response = sendRequest(Message("PV"));
+    Message response = sendRequest({"PV"});
     if (!response.ok())
         return false;
 
     // Response: PV:<version>
-    Parser fields("PV", response);
+    Parser fields(response);
     std::string version(fields.nextText());
     if (!checkResponse(fields))
         return false;
@@ -646,13 +779,13 @@ bool PPBADV3::updateFirmwareVersion()
 //-----------------------------------------------------------------------------
 bool PPBADV3::updatePowerStatus()
 {
-    Message response = sendRequest(Message("PA"));
+    Message response = sendRequest({"PA"});
     if (!response.ok())
         return false;
     if (response == m_lastPowerStatusResponse)
         return true;
 
-    Parser fields("PA", response);
+    Parser fields(response);
     auto status = PowerStatus::parse(fields);
     if (!checkResponse(fields))
         return false;
@@ -668,13 +801,13 @@ bool PPBADV3::updatePowerStatus()
 //-----------------------------------------------------------------------------
 bool PPBADV3::updateAdjusterStatus()
 {
-    Message response = sendRequest(Message("AJ"));
+    Message response = sendRequest({"AJ"});
     if (!response.ok())
         return false;
     if (response == m_lastAdjusterStatusResponse)
         return true;
 
-    Parser fields("AJ", response);
+    Parser fields(response);
     auto status = AdjusterStatus::parse(fields);
     if (!checkResponse(fields))
         return false;
@@ -687,14 +820,14 @@ bool PPBADV3::updateAdjusterStatus()
 //-----------------------------------------------------------------------------
 bool PPBADV3::updatePowerConsumption()
 {
-    Message response = sendRequest(Message("PC"));
+    Message response = sendRequest({"PC"});
     if (!response.ok())
         return false;
     if (response == m_lastPowerConsumptionResponse)
         return true;
 
     // Response: PC:<avgAmps>:<ampHours>:<wattHours>:<uptimeSeconds>
-    Parser fields("PC", response);
+    Parser fields(response);
     PowerConsumption consumption;
     consumption.stats.at(CONSUMPTION_AVG_AMPS) = fields.nextFloat();
     consumption.stats.at(CONSUMPTION_AMP_HOURS) = fields.nextFloat();
@@ -713,14 +846,14 @@ bool PPBADV3::updatePowerConsumption()
 //-----------------------------------------------------------------------------
 bool PPBADV3::updateStepperStatus()
 {
-    Message response = sendRequest(Message("SA"));
+    Message response = sendRequest({"SA"});
     if (!response.ok())
         return false;
     if (response == m_lastStepperStatusResponse)
         return true;
 
     // Response: SA:<position>:<isRunning>:<dir>:<maxSpeed>:<microsteps>:<rmsCurrent_mA>:<ihold>
-    Parser fields("SA", response);
+    Parser fields(response);
     StepperStatus stepper;
     stepper.position = fields.nextInteger();
     stepper.isRunning = fields.nextFlag();
@@ -759,7 +892,7 @@ bool PPBADV3::updateStepperStatus()
 //-----------------------------------------------------------------------------
 bool PPBADV3::updateUsbStatus()
 {
-    Message response = sendRequest(Message("UA"));
+    Message response = sendRequest({"UA"});
     if (!response.ok())
         return false;
     if (response == m_lastUsbStatusResponse)
@@ -768,7 +901,7 @@ bool PPBADV3::updateUsbStatus()
     // TODO: UPB3 code remarks that "USB data may not always be available".
 
     // Response: UA:<usb1onOff>:<usb2onOff>:<usb3onOff>:<usb4onOff>:<usb5onOff>:<usb6onOff>
-    Parser fields("UA", response);
+    Parser fields(response);
     std::array<bool, USB_COUNT> states;
     for (bool &state : states)
         state = fields.nextFlag();
@@ -783,14 +916,14 @@ bool PPBADV3::updateUsbStatus()
 //-----------------------------------------------------------------------------
 bool PPBADV3::updatePowerReadings()
 {
-    Message response = sendRequest(Message("VR"));
+    Message response = sendRequest({"VR"});
     if (!response.ok())
         return false;
     if (response == m_lastPowerReadingsResponse)
         return true;
 
     // Response: VR:<volts>:<amps>:<watts>
-    Parser fields("VR", response);
+    Parser fields(response);
     std::array<float, PI::N_POWER_SENSORS> readings = {0};
     readings.at(PI::SENSOR_VOLTAGE) = fields.nextFloat();
     readings.at(PI::SENSOR_CURRENT) = fields.nextFloat();
@@ -809,7 +942,7 @@ bool PPBADV3::updatePowerReadings()
 //-----------------------------------------------------------------------------
 bool PPBADV3::updateEnvironmentReadings()
 {
-    Message response = sendRequest(Message("ES"));
+    Message response = sendRequest({"ES"});
     if (!response.ok())
         return false;
     if (response == m_lastEnvironmentalReadingsResponse)
@@ -817,7 +950,7 @@ bool PPBADV3::updateEnvironmentReadings()
 
     // Response: ES:<tempC>:<humidity>:<dewpointC>:<sensorOk>
     // TODO: UPB3 code remarks that "ES data may not always be available"
-    Parser fields("ES", response);
+    Parser fields(response);
     EnvironmentReadings readings;
     readings.temperature = fields.nextFloat();
     readings.humidity = fields.nextInteger();
@@ -995,10 +1128,10 @@ bool PPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
     // Query the existing voltage before changing it.
     std::optional<unsigned> currentVoltage;
     std::optional<bool> currentEnabled;
-    Message response = sendRequest(Message("AJ"));
+    Message response = sendRequest({"AJ"});
     if (response.ok())
     {
-        Parser fields("AJ", response);
+        Parser fields(response);
         auto status = AdjusterStatus::parse(fields);
         if (checkResponse(fields))
         {
@@ -1061,7 +1194,7 @@ bool PPBADV3::SetUSBPort(size_t port, bool enabled)
 //-----------------------------------------------------------------------------
 IPState PPBADV3::MoveAbsFocuser(uint32_t targetTicks)
 {
-    Message command("SM:%u", targetTicks);
+    Message command("SM", targetTicks);
     Message response = sendRequest(command);
     return response == command ? IPS_BUSY : IPS_ALERT;
 }
@@ -1071,7 +1204,7 @@ IPState PPBADV3::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 {
     // The device does not echo a leading positive sign in its response.
     int32_t signedTicks = (dir == FOCUS_INWARD) ? -int32_t(ticks) : int32_t(ticks);
-    Message command("SG:%d", signedTicks);
+    Message command("SG", signedTicks);
     Message response = sendRequest(command);
     return response == command ? IPS_BUSY : IPS_ALERT;
 }
@@ -1086,14 +1219,14 @@ bool PPBADV3::AbortFocuser()
 //-----------------------------------------------------------------------------
 bool PPBADV3::ReverseFocuser(bool enabled)
 {
-    Message command("SR:%d", enabled ? 1 : 0);
+    Message command("SR", enabled);
     return sendRequest(command) == command;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::SyncFocuser(uint32_t ticks)
 {
-    Message command("SC:%u", ticks ? 1 : 0);
+    Message command("SC", ticks);
     return sendRequest(command) == command;
 }
 
@@ -1101,7 +1234,7 @@ bool PPBADV3::SyncFocuser(uint32_t ticks)
 bool PPBADV3::SetFocuserBacklash(int32_t steps)
 {
     // PPBADV3 doesn't have explicit backlash command in documentation
-    // This would need to be handled in software
+    // TODO: Handle this in software
     INDI_UNUSED(steps);
     LOG_WARN("Focuser backlash is not supported");
     return true;
@@ -1297,7 +1430,7 @@ void PPBADV3::TimerHit()
 //-----------------------------------------------------------------------------
 bool PPBADV3::reboot()
 {
-    return sendCommand(Message("PF"));
+    return sendCommand({"PF"});
 }
 
 
