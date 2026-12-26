@@ -86,7 +86,7 @@ MessageCode::MessageCode(std::string prefix, unsigned channel)
     m_str.resize(prefixSize + digitCount);
 }
 
-std::string &&MessageCode::str()&& {return std::move(m_str);}
+std::string &&MessageCode::str() && {return std::move(m_str);}
 
 
 //==============================================================================================
@@ -180,13 +180,44 @@ Message &Message::operator<<(char c)
 template <typename T, std::enable_if_t<std::is_integral_v<T>, bool>>
 Message &Message::operator<<(T number)
 {
-    putNumber(number);
+    unsigned oldSize = m_size;
+
+    if (size() + 2 > capacity())
+        return *this;
+
+    char *pos = m_buffer.data() + m_size;
+    char *end = m_buffer.data() + capacity();
+    *pos++ = kDelimiter;
+
+    auto [ptr, ec] = std::to_chars(pos, end, number);
+    if (ec != std::errc{})
+    {
+        m_buffer[oldSize] = '\0';
+        m_size = oldSize;
+        return *this;
+    }
+
+    m_size += std::distance(pos, ptr);
+
     return *this;
 }
 
-Message &Message::operator<<(float x)
+Message &Message::operator<<(Decimal number)
 {
-    putNumber(x);
+    if (size() + 2 > capacity())
+        return *this;
+
+    char *pos = m_buffer.data() + size();
+    *pos++ = kDelimiter;
+
+    int remaining = capacity() - size();
+    int result = std::snprintf(pos, remaining, "%.*f", number.precision(), number.value());
+
+    if (result < 0 || result >= remaining)
+        m_buffer.at(m_size) = '\0';
+    else
+        m_size += sizeof(kDelimiter) + result;
+
     return *this;
 }
 
@@ -219,29 +250,6 @@ bool Message::operator==(const Message &rhs) const
 bool Message::operator!=(const Message &rhs) const
 {
     return strncmp(c_str(), rhs.c_str(), m_size) != 0;
-}
-
-template <typename T>
-void Message::putNumber(T number)
-{
-    unsigned oldSize = m_size;
-
-    if (size() + 2 > capacity())
-        return;
-
-    char *pos = m_buffer.data() + m_size;
-    char *end = m_buffer.data() + capacity();
-    *pos++ = kDelimiter;
-
-    auto [ptr, ec] = std::to_chars(pos, end, number);
-    if (ec != std::errc{})
-    {
-        m_buffer[oldSize] = '\0';
-        m_size = oldSize;
-        return;
-    }
-
-    m_size += std::distance(pos, ptr);
 }
 
 

@@ -63,6 +63,21 @@ class MessageCode
 };
 
 //----------------------------------------------------------------------------------------------
+class Decimal
+{
+    public:
+        Decimal(float value, unsigned precision) : m_value(value), m_precision(precision) {}
+
+        float value() const { return m_value; }
+
+        unsigned precision() const { return m_precision; }
+
+    private:
+        float m_value = 0;
+        unsigned m_precision = 0;
+};
+
+//----------------------------------------------------------------------------------------------
 class Message
 {
     public:
@@ -103,7 +118,7 @@ class Message
         template <typename T, std::enable_if_t<std::is_integral_v<T>, bool> = 0>
         Message& operator<<(T number);
 
-        Message& operator<<(float x);
+        Message& operator<<(Decimal number);
 
         Message& operator<<(std::string_view sv);
 
@@ -120,9 +135,6 @@ class Message
         static constexpr unsigned kCapacity = 79;
         static constexpr unsigned kBufferSize = kCapacity + sizeof('\r') + sizeof('\n') + sizeof('\0');
         static constexpr char kDelimiter = ':';
-
-        template <typename T>
-        void putNumber(T number);
 
         std::array<char, kBufferSize> m_buffer = {0};
         int m_size = 0;
