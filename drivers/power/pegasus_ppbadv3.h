@@ -29,8 +29,10 @@
 #include "indiweatherinterface.h"
 #include "indipowerinterface.h"
 #include <array>
+#include <charconv>
+#include <cstdint>
 #include <optional>
-#include <stdint.h>
+#include <string_view>
 
 //-----------------------------------------------------------------------------
 namespace Connection
@@ -78,6 +80,8 @@ class Message
 
         void setSize(int n);
 
+        void clear();
+
         void fail(int ttyErrorCode);
 
         bool operator==(const char *str) const;
@@ -92,8 +96,46 @@ class Message
         // Device line limit is 79 characters.
         static constexpr unsigned kCapacity = 79;
         static constexpr unsigned kBufferSize = kCapacity + sizeof('\r') + sizeof('\n') + sizeof('\0');
+
         std::array<char, kBufferSize> m_buffer = {0};
         int m_size = 0;
+};
+
+//----------------------------------------------------------------------------------------------
+class Parser
+{
+    public:
+        // The message must outlive the parser and returned views.
+        Parser(const char *commandCode, const Message &response);
+
+        bool nextFlag();
+
+        std::int32_t nextInteger();
+
+        float nextFloat();
+
+        std::string_view nextText();
+
+        void skip();
+
+        bool ok() const;
+
+        const char * commandCode() const;
+
+        const char * response() const;
+
+        const char * error() const;
+
+    private:
+        static constexpr char kDelimiter = ':';
+
+        void fail(const char* error);
+
+        std::string_view m_text;
+        const char *m_commandCode = nullptr;
+        const char *m_response = nullptr;
+        const char *m_error = nullptr;
+        bool m_done = false;
 };
 
 
@@ -118,15 +160,6 @@ class Tty
         static constexpr int kTimeout = 3;
         const char *m_deviceName{nullptr};
         int m_fd{0};
-};
-
-//-----------------------------------------------------------------------------
-class PowerBoxInterface
-{
-    public:
-        virtual std::string queryDeviceId();
-        virtual std::string queryFirmware();
-        virtual std::string queryPowerPortStatus();
 };
 
 //-----------------------------------------------------------------------------
@@ -180,76 +213,73 @@ class PPBADV3 :
     private:
         static constexpr const int POWER_PORT_COUNT = 4;
         static constexpr const int DEW_HEATER_COUNT = 2;
-        static constexpr const int ADJUSTABLE_COUNT = 1;
+        static constexpr const int ADJUSTER_COUNT = 1;
         static constexpr const int USB_COUNT = 6;
-        static constexpr const int POWER_REPORT_SIZE = 1 + POWER_PORT_COUNT + DEW_HEATER_COUNT + ADJUSTABLE_COUNT;
-
-        struct PowerStatus
-        {
-            std::array<uint8_t, POWER_PORT_COUNT> powerDutyCycle = {0};
-            std::array<uint8_t, DEW_HEATER_COUNT> dewDutyCycle = {0};
-            std::array<uint8_t, ADJUSTABLE_COUNT> adjustableVoltage = {0};
-            std::array<bool, ADJUSTABLE_COUNT> adjustableEnabled = {0};
-
-            PowerStatus();
-            PowerStatus(const std::vector<std::string> &powerReport);
-        };
+        static constexpr const int POWER_REPORT_SIZE = 1 + POWER_PORT_COUNT + DEW_HEATER_COUNT + ADJUSTER_COUNT;
 
         // Device Communications
         bool handshake();
         bool sendCommand(const Message &command);
         Message sendRequest(const Message &command);
-        std::vector<std::string> split(const std::string &input, const std::string &regex);
+        bool checkResponse(const Parser &fields);
 
-        // Get Data
-        bool setupParams();
-        bool sendFirmware();
-        bool getSensorData();
-        bool getPowerStatusFields(std::vector<std::string> &fields);
-        bool getAdjusterData();
-        bool getPowerData();
-        bool getStepperData();
-        bool getAutoDewData();
-        bool getUSBStatus();
-        bool getInputVoltageCurrentData();
-        bool getEnvironmentalData();
+        // Updates
+        bool updateFirmwareVersion();
+        bool updatePowerStatus();
+        bool updateAdjusterStatus();
+        bool updatePowerConsumption();
+        bool updateStepperStatus();
+        bool updateUsbStatus();
+        bool updatePowerReadings();
+        bool updateEnvironmentReadings();
+
+        template <typename P>
+        static bool updateSwitch(P prop, bool state, unsigned index = 0, IPState status = IPS_OK);
+
+        template <typename P, typename Range>
+        static bool updateSwitches(P &prop, const Range &states, IPState status = IPS_OK);
+
+        template <typename P, typename T>
+        static bool updateNumber(P &prop, T value, unsigned index = 0, IPState status = IPS_OK);
+
+        template <typename P, typename Range>
+        static bool updateNumbers(P &prop, const Range &values, IPState status = IPS_OK);
+
+        template <typename P, typename T>
+        static bool updateText(P &prop, T &&text, unsigned index = 0, IPState status = IPS_OK);
+
+        template <typename P, typename Range>
+        static bool updateTexts(P &prop, const Range &texts, IPState status = IPS_OK);
 
         // Device Control
         bool reboot();
 
         // Power
-        bool setPowerEnabled(uint8_t port, uint8_t value);
+        bool setPowerEnabled(unsigned channel, bool on);
         bool setPowerLEDEnabled(bool enabled);
         bool setPowerOnBoot(ISState * states, int n);
         bool getPowerOnBoot();
+        bool doCyclePower();
 
         // Adjustable Output
-        bool setAdjustableVoltage(uint8_t port, uint8_t voltage);
-        bool setAdjustableEnabled(uint8_t port, bool enabled);
+        bool setAdjustableVoltage(unsigned channel, unsigned voltage);
+        bool setAdjustableEnabled(unsigned channel, bool enabled);
 
         // Dew
-        bool setAutoDewEnabled(uint8_t port, bool enabled);
-        bool setGlobalAutoDewAgg(uint8_t value);
-        bool setAutoDewAgg(double values[], int n);
-        bool setDewDutyCycle(uint8_t id, int percent);
+        bool setAutoDewEnabled(unsigned channel, bool enabled);
+        bool setGlobalAutoDewAgg(unsigned value);
+        bool setAutoDewAgg(double values[], unsigned n);
+        bool setDewDutyCycle(unsigned id, unsigned percent);
 
         // USB
-        bool setUSBPortEnabled(uint8_t port, bool enabled);
+        bool setUsbEnabled(unsigned channel, bool enabled);
 
         // Focuser
-        bool setFocuserMaxSpeed(uint16_t maxSpeed);
-        bool setFocuserMicrostepping(uint8_t value);
-        bool setFocuserCurrentLimit(uint16_t value);
+        bool setFocuserMaxSpeed(unsigned maxSpeed);
+        bool setFocuserMicrostepping(unsigned value);
+        bool setFocuserCurrentLimit(unsigned value);
         bool setFocuserHoldTorque(bool enabled);
 
-        /**
-         * @return Return true if stepper data different from last data.
-         */
-        bool stepperUpdated(const std::vector<std::string> &result, uint8_t index);
-
-        bool setupComplete { false };
-
-        Connection::Serial *serialConnection { nullptr };
 
         ////////////////////////////////////////////////////////////////////////////////////
         /// Main Control
@@ -264,6 +294,7 @@ class PPBADV3 :
             CONSUMPTION_AVG_AMPS,
             CONSUMPTION_AMP_HOURS,
             CONSUMPTION_WATT_HOURS,
+            CONSUMPTION_FIELD_COUNT
         };
 
         // Select which power is ON on bootup
@@ -310,14 +341,54 @@ class PPBADV3 :
             FIRMWARE_UPTIME
         };
 
+        struct PowerStatus
+        {
+            std::array<bool, POWER_PORT_COUNT> portOn = {0};
+            std::array<bool, ADJUSTER_COUNT> adjustableOn = {0};
+            std::array<unsigned, DEW_HEATER_COUNT> dewLevel = {0};
+
+            static std::optional<PowerStatus> parse(Parser &fields);
+        };
+
+        struct AdjusterStatus
+        {
+            std::array<unsigned, ADJUSTER_COUNT> voltage;
+            std::array<bool, ADJUSTER_COUNT> on;
+
+            static std::optional<AdjusterStatus> parse(Parser& fields);
+        };
+
+        struct PowerConsumption
+        {
+            std::array<float, CONSUMPTION_FIELD_COUNT> stats;
+            std::string uptime = 0;
+        };
+
+        struct StepperStatus
+        {
+            std::uint32_t position = 0;
+            bool isRunning = false;
+            bool isReversed = false;
+        };
+
+        struct EnvironmentReadings
+        {
+            float temperature = 0;
+            float humidity = 0;
+            float dewpoint = 0;
+            bool sensorOk = false;
+        };
+
+        Message m_lastPowerStatusResponse;
+        Message m_lastAdjusterStatusResponse;
+        Message m_lastPowerConsumptionResponse;
+        Message m_lastStepperStatusResponse;
+        Message m_lastUsbStatusResponse;
+        Message m_lastPowerReadingsResponse;
+        Message m_lastEnvironmentalReadingsResponse;
         std::optional<Tty> m_tty;
-        std::vector<std::string> lastSensorData, lastAdjusterData, lastPowerData,
-            lastStepperData, lastAutoDewData, lastVRData, lastESData;
-        PowerStatus lastPowerStatus;
-        std::array<std::optional<uint8_t>, ADJUSTABLE_COUNT> lastAdjustableVolts;
-        std::array<std::optional<bool>, ADJUSTABLE_COUNT> lastAdjustableEnabledState;
-        bool focusMotorRunning { false };
-        char stopChar { '\r' };
+        Connection::Serial *m_serialConnection = nullptr;
+        bool m_setupComplete = false;
 
         static constexpr const char *ENVIRONMENT_TAB {"Environment"};
         static constexpr const char *POWER_TAB {"Power"};
