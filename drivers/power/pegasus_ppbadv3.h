@@ -32,8 +32,10 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <map>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 //-----------------------------------------------------------------------------
 namespace Connection
@@ -45,18 +47,18 @@ namespace PegasusAstro
 {
 
 //----------------------------------------------------------------------------------------------
-class MessageCode
+class CommandCode
 {
     public:
-        MessageCode(const char *prefix);
+        CommandCode(const char *prefix);
 
-        MessageCode(std::string prefix);
+        CommandCode(std::string prefix);
 
-        MessageCode(const char *prefix, unsigned channel);
+        CommandCode(const char *prefix, unsigned channel);
 
-        MessageCode(std::string prefix, unsigned channel);
+        CommandCode(std::string prefix, unsigned channel);
 
-        std::string&& str() &&;
+        std::string &&str() &&;
 
     private:
         std::string m_str;
@@ -68,9 +70,15 @@ class Decimal
     public:
         Decimal(float value, unsigned precision) : m_value(value), m_precision(precision) {}
 
-        float value() const { return m_value; }
+        float value() const
+        {
+            return m_value;
+        }
 
-        unsigned precision() const { return m_precision; }
+        unsigned precision() const
+        {
+            return m_precision;
+        }
 
     private:
         float m_value = 0;
@@ -89,9 +97,9 @@ class Message
         Message();
 
         template <typename... Args>
-        Message(MessageCode code, Args &&...args);
+        Message(CommandCode code, Args &&...args);
 
-        const std::string & code() const;
+        const std::string &code() const;
 
         void setCode(std::string code);
 
@@ -101,9 +109,9 @@ class Message
 
         unsigned size() const;
 
-        const char *c_str() const;
+        const char * c_str() const;
 
-        char *data();
+        char * data();
 
         void setSize(int n);
 
@@ -111,16 +119,16 @@ class Message
 
         void fail(int ttyErrorCode);
 
-        Message& operator<<(bool flag);
+        Message &operator<<(bool flag);
 
-        Message& operator<<(char c);
+        Message &operator<<(char c);
 
         template <typename T, std::enable_if_t<std::is_integral_v<T>, bool> = 0>
-        Message& operator<<(T number);
+        Message & operator<<(T number);
 
-        Message& operator<<(Decimal number);
+        Message &operator<<(Decimal number);
 
-        Message& operator<<(std::string_view sv);
+        Message &operator<<(std::string_view sv);
 
         bool operator==(const char *str) const;
 
@@ -141,14 +149,16 @@ class Message
         std::string m_code;
 };
 
+
 //----------------------------------------------------------------------------------------------
 class Parser
 {
     public:
-        // The message must outlive the parser and returned views.
+        // TODO: Consider making Parser take ownership of the Message.
         explicit Parser(const Message &response);
 
-        // TODO: Extraction operators
+        // The message must outlive the parser and returned views.
+        explicit Parser(Message &&) = delete;
 
         bool nextFlag();
 
@@ -160,25 +170,42 @@ class Parser
 
         void skip();
 
+        void fail(std::string error);
+
         bool ok() const;
 
-        const std::string& commandCode() const;
+        const Message &response() const;
 
-        const char * response() const;
+        const std::string &error() const;
 
-        const char * error() const;
+        Parser &operator>>(bool &flag);
+
+        template <typename T, std::enable_if_t<std::is_integral_v<T>, bool> = 0>
+        Parser & operator>>(T &number);
+
+        template <typename T, std::enable_if_t<std::is_floating_point_v<T>, bool> = 0>
+        Parser & operator>>(T &number);
+
+        Parser &operator>>(std::string_view &text);
+
+        Parser &operator>>(std::string &text);
+
+        Parser &operator>>(decltype(std::ignore));
+
+        template <typename T, std::size_t N>
+        Parser &operator>>(std::array<T, N> &array);
+
+        template <typename T, std::enable_if_t<!std::is_arithmetic_v<T>, bool> = 0>
+        Parser & operator>>(T &object);
 
     private:
         static constexpr char kDelimiter = ':';
 
-        void fail(const char* error);
-
+        std::string m_error;
         std::string_view m_text;
         const Message* m_response = nullptr;
-        const char *m_error = nullptr;
         bool m_done = false;
 };
-
 
 //----------------------------------------------------------------------------------------------
 class Tty
@@ -252,21 +279,24 @@ class PPBADV3 :
         virtual bool SetUSBPort(size_t port, bool enabled) override;
 
     private:
-        static constexpr const int POWER_PORT_COUNT = 4;
-        static constexpr const int DEW_HEATER_COUNT = 2;
-        static constexpr const int ADJUSTER_COUNT = 1;
-        static constexpr const int USB_COUNT = 6;
-        static constexpr const int POWER_REPORT_SIZE = 1 + POWER_PORT_COUNT + DEW_HEATER_COUNT + ADJUSTER_COUNT;
-
         // Device Communications
         bool handshake();
-        bool sendCommand(const Message &command);
-        Message sendRequest(const Message &command);
-        bool checkResponse(const Parser &fields);
+        bool send(const Message &command);
+        Message request(const Message &command);
+        bool check(const Parser &fields);
+
+        template <typename... Args>
+        bool control(CommandCode code, Args&&... args);
+
+        template <typename T>
+        std::optional<bool> query(T &status);
+
+        template <typename T>
+        std::optional<bool> poll(T &status);
 
         // Updates
         bool updateFirmwareVersion();
-        bool updatePowerStatus();
+        bool updatePowerPortStatus();
         bool updateAdjusterStatus();
         bool updatePowerConsumption();
         bool updateStepperStatus();
@@ -308,7 +338,7 @@ class PPBADV3 :
 
         // Dew
         bool setAutoDewEnabled(unsigned channel, bool enabled);
-        bool setGlobalAutoDewAgg(unsigned value);
+        bool setGlobalAutoDewAggressiveness(unsigned value);
         bool setAutoDewAgg(double values[], unsigned n);
         bool setDewDutyCycle(unsigned channel, unsigned percent);
 
@@ -335,7 +365,7 @@ class PPBADV3 :
             CONSUMPTION_AVG_AMPS,
             CONSUMPTION_AMP_HOURS,
             CONSUMPTION_WATT_HOURS,
-            CONSUMPTION_FIELD_COUNT
+            CONSUMPTION_READING_COUNT,
         };
 
         // Select which power is ON on bootup
@@ -382,59 +412,23 @@ class PPBADV3 :
             FIRMWARE_UPTIME
         };
 
-        struct PowerStatus
-        {
-            std::array<bool, POWER_PORT_COUNT> portOn = {0};
-            std::array<bool, ADJUSTER_COUNT> adjustableOn = {0};
-            std::array<unsigned, DEW_HEATER_COUNT> dewLevel = {0};
-
-            static std::optional<PowerStatus> parse(Parser &fields);
-        };
-
-        struct AdjusterStatus
-        {
-            std::array<unsigned, ADJUSTER_COUNT> voltage;
-            std::array<bool, ADJUSTER_COUNT> on;
-
-            static std::optional<AdjusterStatus> parse(Parser& fields);
-        };
-
-        struct PowerConsumption
-        {
-            std::array<float, CONSUMPTION_FIELD_COUNT> stats;
-            std::string uptime = 0;
-        };
-
-        struct StepperStatus
-        {
-            std::uint32_t position = 0;
-            bool isRunning = false;
-            bool isReversed = false;
-        };
-
-        struct EnvironmentReadings
-        {
-            float temperature = 0;
-            float humidity = 0;
-            float dewpoint = 0;
-            bool sensorOk = false;
-        };
-
-        Message m_lastPowerStatusResponse;
-        Message m_lastAdjusterStatusResponse;
-        Message m_lastPowerConsumptionResponse;
-        Message m_lastStepperStatusResponse;
-        Message m_lastUsbStatusResponse;
-        Message m_lastPowerReadingsResponse;
-        Message m_lastEnvironmentalReadingsResponse;
-        std::optional<Tty> m_tty;
-        Connection::Serial *m_serialConnection = nullptr;
-        bool m_setupComplete = false;
+        struct PowerStatus;
+        struct AdjusterStatus;
 
         static constexpr const char *ENVIRONMENT_TAB {"Environment"};
         static constexpr const char *POWER_TAB {"Power"};
         static constexpr const char *DEW_TAB {"Dew"};
         static constexpr const char *FIRMWARE_TAB {"Firmware"};
+
+        static constexpr int POWER_PORT_COUNT = 4;
+        static constexpr int DEW_HEATER_COUNT = 2;
+        static constexpr int ADJUSTER_COUNT = 1;
+        static constexpr int USB_COUNT = 6;
+
+        std::optional<Tty> m_tty;
+        std::map<std::string, Message> m_responseCache;
+        Connection::Serial *m_serialConnection = nullptr;
+        bool m_setupComplete = false;
 };
 
 } // namespace PegasusAstro
