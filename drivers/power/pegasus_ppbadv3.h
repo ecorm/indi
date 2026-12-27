@@ -47,21 +47,21 @@ namespace PegasusAstro
 {
 
 //----------------------------------------------------------------------------------------------
-class CommandCode
+class Opcode
 {
     public:
-        CommandCode(const char *prefix);
+        Opcode(const char *code);
 
-        CommandCode(std::string prefix);
+        Opcode(std::string code);
 
-        CommandCode(const char *prefix, unsigned channel);
+        Opcode(const char *prefix, unsigned channel);
 
-        CommandCode(std::string prefix, unsigned channel);
+        Opcode(std::string prefix, unsigned channel);
 
-        std::string &&str() &&;
+        std::string &&code() &&;
 
     private:
-        std::string m_str;
+        std::string m_code;
 };
 
 //----------------------------------------------------------------------------------------------
@@ -70,15 +70,9 @@ class Decimal
     public:
         Decimal(float value, unsigned precision) : m_value(value), m_precision(precision) {}
 
-        float value() const
-        {
-            return m_value;
-        }
+        float value() const { return m_value; }
 
-        unsigned precision() const
-        {
-            return m_precision;
-        }
+        unsigned precision() const { return m_precision; }
 
     private:
         float m_value = 0;
@@ -89,19 +83,16 @@ class Decimal
 class Message
 {
     public:
-        static constexpr unsigned capacity()
-        {
-            return kCapacity;
-        }
+        static constexpr unsigned capacity() { return kCapacity; }
 
         Message();
 
         template <typename... Args>
-        Message(CommandCode code, Args &&...args);
+        Message(Opcode code, Args &&...args);
 
-        const std::string &code() const;
+        const std::string &opcode() const;
 
-        void setCode(std::string code);
+        void setOpcode(std::string code);
 
         bool ok() const;
 
@@ -110,6 +101,8 @@ class Message
         unsigned size() const;
 
         const char * c_str() const;
+
+        std::string_view view() const;
 
         char * data();
 
@@ -146,7 +139,7 @@ class Message
 
         std::array<char, kBufferSize> m_buffer = {0};
         int m_size = 0;
-        std::string m_code;
+        std::string m_opcode;
 };
 
 
@@ -211,23 +204,52 @@ class Parser
 class Tty
 {
     public:
-        Tty(const char *deviceName, int portFD);
+        explicit Tty(int portFD);
 
-        void clear();
+        void drain();
+
+        int write(const Message &command);
+
+        int read(Message &response);
+
+    private:
+        static constexpr int kTimeout = 3;
+        int m_fd{0};
+};
+
+//-----------------------------------------------------------------------------
+class Device
+{
+    public:
+        explicit Device(const char *deviceName);
+
+        void connect(Tty *tty);
+
+        void drain();
+
+        bool send(const Message &command);
 
         Message request(const Message &command);
 
-        int send(const Message &command);
+        template <typename... Args>
+        bool control(Opcode opcode, Args&&... args);
+
+        template <typename T>
+        std::optional<bool> query(T &status);
+
+        template <typename T>
+        std::optional<bool> poll(T &status);
+
+        void forget(const std::string& opcode);
 
     private:
-        int writeCommand(const Message &command);
-        int readResponse(Message &response);
-        void logFailure(int ttyErrorCode, bool wasReading);
         const char *getDeviceName();
+        bool fail(int ttyErrorCode);
+        bool check(const Parser &fields);
 
-        static constexpr int kTimeout = 3;
+        std::map<std::string, Message> m_responseCache;
         const char *m_deviceName{nullptr};
-        int m_fd{0};
+        Tty *m_tty{nullptr};
 };
 
 //-----------------------------------------------------------------------------
@@ -243,8 +265,8 @@ class PPBADV3 :
         virtual bool initProperties() override;
         virtual bool updateProperties() override;
 
-        virtual bool ISNewNumber(const char *dev, const char *name, double values[], char *names[], int n) override;
         virtual bool ISNewSwitch(const char *dev, const char *name, ISState *states, char *names[], int n) override;
+        virtual bool ISNewNumber(const char *dev, const char *name, double values[], char *names[], int n) override;
         virtual bool ISNewText(const char *dev, const char *name, char *texts[], char *names[], int n) override;
 
     protected:
@@ -281,18 +303,6 @@ class PPBADV3 :
     private:
         // Device Communications
         bool handshake();
-        bool send(const Message &command);
-        Message request(const Message &command);
-        bool check(const Parser &fields);
-
-        template <typename... Args>
-        bool control(CommandCode code, Args&&... args);
-
-        template <typename T>
-        std::optional<bool> query(T &status);
-
-        template <typename T>
-        std::optional<bool> poll(T &status);
 
         // Updates
         bool updateFirmwareVersion();
@@ -327,7 +337,6 @@ class PPBADV3 :
 
         // Power
         bool setPowerEnabled(unsigned channel, bool on);
-        bool setPowerLEDEnabled(bool enabled);
         bool setPowerOnBoot(ISState * states, int n);
         bool getPowerOnBoot();
         bool doCyclePower();
@@ -337,13 +346,8 @@ class PPBADV3 :
         bool setAdjustableEnabled(unsigned channel, bool enabled);
 
         // Dew
-        bool setAutoDewEnabled(unsigned channel, bool enabled);
         bool setGlobalAutoDewAggressiveness(unsigned value);
-        bool setAutoDewAgg(double values[], unsigned n);
-        bool setDewDutyCycle(unsigned channel, unsigned percent);
-
-        // USB
-        bool setUsbEnabled(unsigned channel, bool enabled);
+        bool setAutoDewAggressiveness(double values[], unsigned n);
 
         // Focuser
         bool setFocuserMaxSpeed(unsigned maxSpeed);
@@ -426,6 +430,7 @@ class PPBADV3 :
         static constexpr int USB_COUNT = 6;
 
         std::optional<Tty> m_tty;
+        std::optional<Device> m_device;
         std::map<std::string, Message> m_responseCache;
         Connection::Serial *m_serialConnection = nullptr;
         bool m_setupComplete = false;

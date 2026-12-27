@@ -62,7 +62,7 @@ struct PPBADV3::PowerStatus
     std::array<bool, ADJUSTER_COUNT> adjustableOn = {false};
     std::array<unsigned, DEW_HEATER_COUNT> dewLevel = {0};
 
-    constexpr const char *code() { return "PA"; }
+    constexpr const char *opcode() { return "PA"; }
 
     void parse(Parser &in)
     {
@@ -79,7 +79,7 @@ struct PPBADV3::AdjusterStatus
     std::array<unsigned, ADJUSTER_COUNT> voltage = {0};
     std::array<bool, ADJUSTER_COUNT> on = {false};
 
-    constexpr const char *code() { return "AJ"; }
+    constexpr const char *opcode() { return "AJ"; }
 
     void parse(Parser &in)
     {
@@ -94,19 +94,19 @@ struct PPBADV3::AdjusterStatus
 // MessageCode
 //==============================================================================================
 
-CommandCode::CommandCode(const char *prefix)
-    : m_str(prefix)
+Opcode::Opcode(const char *code)
+    : m_code(code)
 {}
 
-CommandCode::CommandCode(std::string prefix)
-    : m_str(std::move(prefix))
+Opcode::Opcode(std::string code)
+    : m_code(std::move(code))
 {}
 
-CommandCode::CommandCode(const char *prefix, unsigned channel)
-    : CommandCode(std::string(prefix), channel)
+Opcode::Opcode(const char *prefix, unsigned channel)
+    : Opcode(std::string(prefix), channel)
 {}
 
-CommandCode::CommandCode(std::string prefix, unsigned channel)
+Opcode::Opcode(std::string prefix, unsigned channel)
 {
     using Limits = std::numeric_limits<std::uint8_t>;
     if (channel + 1 > Limits::max())
@@ -115,17 +115,17 @@ CommandCode::CommandCode(std::string prefix, unsigned channel)
     auto prefixSize = prefix.size();
     auto port = static_cast<std::uint8_t>(channel + 1u);
 
-    m_str = std::move(prefix);
-    m_str.resize(prefixSize + Limits::digits10 + 1);
+    m_code = std::move(prefix);
+    m_code.resize(prefixSize + Limits::digits10 + 1);
 
-    char *first = m_str.data() + prefixSize;
-    char *last = m_str.data() + m_str.size();
+    char *first = m_code.data() + prefixSize;
+    char *last = m_code.data() + m_code.size();
     char *ptr = std::to_chars(first, last, port).ptr;
     auto digitCount = std::distance(first, ptr);
-    m_str.resize(prefixSize + digitCount);
+    m_code.resize(prefixSize + digitCount);
 }
 
-std::string &&CommandCode::str() && {return std::move(m_str);}
+std::string &&Opcode::code()&& {return std::move(m_code);}
 
 
 //==============================================================================================
@@ -135,13 +135,13 @@ std::string &&CommandCode::str() && {return std::move(m_str);}
 Message::Message() = default;
 
 template <typename... Args>
-Message::Message(CommandCode code, Args &&...args)
-    : m_code(std::move(code).str())
+Message::Message(Opcode opcode, Args &&...args)
+    : m_opcode(std::move(opcode).code())
 {
-    if (m_code.size() <= capacity())
+    if (m_opcode.size() <= capacity())
     {
-        m_code.copy(m_buffer.data(), capacity());
-        m_size += m_code.size();
+        m_opcode.copy(m_buffer.data(), capacity());
+        m_size += m_opcode.size();
 
         if constexpr (sizeof...(Args) != 0)
         {
@@ -150,14 +150,14 @@ Message::Message(CommandCode code, Args &&...args)
     }
 }
 
-const std::string &Message::code() const
+const std::string &Message::opcode() const
 {
-    return m_code;
+    return m_opcode;
 }
 
-void Message::setCode(std::string code)
+void Message::setOpcode(std::string code)
 {
-    m_code = std::move(code);
+    m_opcode = std::move(code);
 }
 
 bool Message::ok() const
@@ -178,6 +178,11 @@ unsigned Message::size() const
 const char *Message::c_str() const
 {
     return m_buffer.data();
+}
+
+std::string_view Message::view() const
+{
+    return std::string_view(m_buffer.data(), m_size);
 }
 
 char *Message::data()
@@ -300,7 +305,7 @@ Parser::Parser(const Message &response)
     : m_text(response.c_str(), response.size()),
       m_response(&response)
 {
-    if (nextText() != response.code())
+    if (nextText() != response.opcode())
         fail("mismatched command code");
 }
 
@@ -444,13 +449,10 @@ Parser &Parser::operator>>(T &object)
 //==============================================================================================
 
 //----------------------------------------------------------------------------------------------
-Tty::Tty(const char *deviceName, int portFD)
-    : m_deviceName(deviceName),
-      m_fd(portFD)
-{}
+Tty::Tty(int portFD) : m_fd(portFD) {}
 
 //-----------------------------------------------------------------------------
-void Tty::clear()
+void Tty::drain()
 {
     // Consume any leftover read bytes from previous session.
     char buffer[MAXRBUF];
@@ -460,54 +462,7 @@ void Tty::clear()
 }
 
 //----------------------------------------------------------------------------------------------
-Message Tty::request(const Message &command)
-{
-    LOGF_DEBUG("CMD <%s>", command.c_str());
-
-    Message response;
-    response.setCode(command.code());
-    int status = 0;
-    bool isReading = false;
-
-    for (int i = 0; i < 2; i++)
-    {
-        isReading = false;
-        status = writeCommand(command);
-        if (status != TTY_OK)
-            continue;
-
-        isReading = true;
-        status = readResponse(response);
-        if (status != TTY_OK)
-            continue;
-
-        LOGF_DEBUG("RES <%s>", response.c_str());
-        return response;
-    }
-
-    logFailure(status, isReading);
-    response.fail(status);
-    return response;
-}
-
-//----------------------------------------------------------------------------------------------
-int Tty::send(const Message &command)
-{
-    LOGF_DEBUG("CMD <%s>", command.c_str());
-
-    if (int status = writeCommand(command); status != TTY_OK)
-    {
-        char errorMessage[MAXRBUF];
-        tty_error_msg(status, errorMessage, MAXRBUF);
-        LOGF_ERROR("Serial write error: %s", errorMessage);
-        return status;
-    }
-
-    return TTY_OK;
-}
-
-//----------------------------------------------------------------------------------------------
-int Tty::writeCommand(const Message &command)
+int Tty::write(const Message &command)
 {
     int count = 0;
     tcflush(m_fd, TCIOFLUSH);
@@ -529,7 +484,7 @@ int Tty::writeCommand(const Message &command)
 }
 
 //----------------------------------------------------------------------------------------------
-int Tty::readResponse(Message &response)
+int Tty::read(Message &response)
 {
     int count = 0;
     int status = tty_nread_section(m_fd, response.data(), response.capacity(), '\n', kTimeout, &count);
@@ -545,23 +500,168 @@ int Tty::readResponse(Message &response)
     return status;
 }
 
+
+//==============================================================================================
+// Device
+//==============================================================================================
+
 //----------------------------------------------------------------------------------------------
-void Tty::logFailure(int ttyErrorCode, bool wasReading)
+Device::Device(const char *deviceName)
+    : m_deviceName(deviceName)
+{}
+
+//-----------------------------------------------------------------------------
+void Device::connect(Tty *tty)
 {
-    char errorMessage[MAXRBUF];
-    tty_error_msg(ttyErrorCode, errorMessage, MAXRBUF);
-    if (wasReading)
-        LOGF_ERROR("Serial read error: %s", errorMessage);
-    else
-        LOGF_ERROR("Serial write error: %s", errorMessage);
+    m_tty = tty;
+}
+
+//-----------------------------------------------------------------------------
+void Device::drain()
+{
+    if (m_tty)
+        m_tty->drain();
 }
 
 //----------------------------------------------------------------------------------------------
-const char *Tty::getDeviceName()
+bool Device::send(const Message &command)
+{
+    LOGF_DEBUG("CMD <%s>", command.c_str());
+
+    if (!m_tty)
+        return fail(TTY_PORT_FAILURE);
+
+    if (int status = m_tty->write(command); status != TTY_OK)
+        return fail(status);
+
+    return true;
+}
+
+//----------------------------------------------------------------------------------------------
+Message Device::request(const Message &command)
+{
+    LOGF_DEBUG("CMD <%s>", command.c_str());
+
+    Message response;
+    int status = TTY_OK;
+
+    if (m_tty)
+    {
+        response.setOpcode(command.opcode());
+
+        for (int i = 0; i < 2; i++)
+        {
+            status = m_tty->write(command);
+            if (status != TTY_OK)
+                continue;
+
+            status = m_tty->read(response);
+            if (status != TTY_OK)
+                continue;
+
+            LOGF_DEBUG("RES <%s>", response.c_str());
+            return response;
+        }
+    }
+    else
+    {
+        status = TTY_PORT_FAILURE;
+    }
+
+    fail(status);
+    response.fail(status);
+    return response;
+}
+
+//-----------------------------------------------------------------------------
+template <typename... Args>
+bool Device::control(Opcode opcode, Args &&... args)
+{
+    Message command(std::move(opcode), std::forward<Args>(args)...);
+    Message response = request(command);
+    if (!response.ok())
+        return false;
+
+    if (response != command)
+    {
+        LOGF_WARN("Invalid device acknowledgement <%s> for command <%s>", response.c_str(), command.c_str());
+        return false;
+    }
+
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+template <typename T>
+std::optional<bool> Device::query(T &status)
+{
+    Message response = request(Message(status.opcode()));
+    if (!response.ok())
+        return false;
+
+    Parser fields(response);
+    fields >> status;
+    if (!check(fields))
+        return false;
+
+    return std::nullopt;
+}
+
+//-----------------------------------------------------------------------------
+template <typename T>
+std::optional<bool> Device::poll(T &status)
+{
+    Message command(status.opcode());
+    Message response = request(command);
+    if (!response.ok())
+        return false;
+
+    Message &cachedResponse = m_responseCache[command.opcode()];
+    if (response == cachedResponse)
+        return true;
+
+    Parser fields(response);
+    fields >> status;
+    if (!check(fields))
+        return false;
+
+    cachedResponse = std::move(response);
+
+    return std::nullopt;
+}
+
+//----------------------------------------------------------------------------------------------
+void Device::forget(const std::string &opcode)
+{
+    m_responseCache.erase(opcode);
+}
+
+//----------------------------------------------------------------------------------------------
+const char *Device::getDeviceName()
 {
     return m_deviceName;
 }
 
+//----------------------------------------------------------------------------------------------
+bool Device::fail(int ttyErrorCode)
+{
+    char errorMessage[MAXRBUF];
+    tty_error_msg(ttyErrorCode, errorMessage, MAXRBUF);
+    LOGF_ERROR("Serial TTY error: %s", errorMessage);
+    return false;
+}
+
+//-----------------------------------------------------------------------------
+bool Device::check(const Parser &p)
+{
+    if (!p.ok())
+    {
+        LOGF_WARN("Invalid <%s> response to <%s> command: %s",
+                  p.response().c_str(), p.response().opcode().c_str(), p.error().c_str());
+        return false;
+    }
+    return true;
+}
 
 //==============================================================================================
 // PPBADV3
@@ -585,12 +685,13 @@ const char * PPBADV3::getDefaultName()
 //-----------------------------------------------------------------------------
 bool PPBADV3::handshake()
 {
-    m_tty.emplace(getDeviceName(), m_serialConnection->getPortFD());
+    m_tty.emplace(m_serialConnection->getPortFD());
+    m_device->connect(&m_tty.value());
 
-    Message response = m_tty->request({"P#"});
+    Message response = m_device->request({"P#"});
 
     // Check device identification
-    if (strstr(response.c_str(), "PPBADV3") == nullptr)
+    if (response.view().find("PPBADV3") == std::string_view::npos)
     {
         LOG_ERROR("Device not recognized as PPBADV3. Please check connection.");
         return false;
@@ -598,77 +699,6 @@ bool PPBADV3::handshake()
 
     m_setupComplete = false;
     return true;
-}
-
-//-----------------------------------------------------------------------------
-bool PPBADV3::send(const Message &command)
-{
-    return m_tty->send(command) == TTY_OK;
-}
-
-//-----------------------------------------------------------------------------
-Message PPBADV3::request(const Message &command)
-{
-    return m_tty->request(command);
-}
-
-//-----------------------------------------------------------------------------
-bool PPBADV3::check(const Parser &p)
-{
-    if (!p.ok())
-    {
-        LOGF_WARN("Invalid <%s> response to <%s> command: %s",
-                  p.response().c_str(), p.response().code().c_str(), p.error().c_str());
-        return false;
-    }
-    return true;
-}
-
-//-----------------------------------------------------------------------------
-template <typename... Args>
-bool PPBADV3::control(CommandCode code, Args &&... args)
-{
-    Message command(std::move(code), std::forward<Args>(args)...);
-    return request(command) == command;
-}
-
-//-----------------------------------------------------------------------------
-template <typename T>
-std::optional<bool> PPBADV3::query(T &status)
-{
-    Message response = request(Message(status.code()));
-    if (!response.ok())
-        return false;
-
-    Parser fields(response);
-    fields >> status;
-    if (!check(fields))
-        return false;
-
-    return std::nullopt;
-}
-
-//-----------------------------------------------------------------------------
-template <typename T>
-std::optional<bool> PPBADV3::poll(T &status)
-{
-    Message command(status.code());
-    Message response = request(command);
-    if (!response.ok())
-        return false;
-
-    Message &cachedResponse = m_responseCache[command.code()];
-    if (response == cachedResponse)
-        return true;
-
-    Parser fields(response);
-    fields >> status;
-    if (!check(fields))
-        return false;
-
-    cachedResponse = std::move(response);
-
-    return std::nullopt;
 }
 
 
@@ -679,13 +709,7 @@ std::optional<bool> PPBADV3::poll(T &status)
 //-----------------------------------------------------------------------------
 bool PPBADV3::setPowerEnabled(unsigned channel, bool on)
 {
-    return control({"P", channel}, on ? 100u : 0u);
-}
-
-//-----------------------------------------------------------------------------
-bool PPBADV3::setPowerLEDEnabled(bool enabled)
-{
-    return control("PL", enabled);
+    return m_device->control({"P", channel}, on ? 100u : 0u);
 }
 
 //-----------------------------------------------------------------------------
@@ -693,7 +717,7 @@ bool PPBADV3::setAdjustableVoltage(unsigned channel, unsigned voltage)
 {
     if (channel != 0u || voltage <= 1u)
         return false;
-    return control("PJ", voltage);
+    return m_device->control("PJ", voltage);
 }
 
 //-----------------------------------------------------------------------------
@@ -701,24 +725,17 @@ bool PPBADV3::setAdjustableEnabled(unsigned channel, bool enabled)
 {
     if (channel != 0u)
         return false;
-    return control("PJ", enabled);
-}
-
-//-----------------------------------------------------------------------------
-bool PPBADV3::setAutoDewEnabled(unsigned channel, bool enabled)
-{
-    // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
-    return control({"ADW", channel}, enabled);
+    return m_device->control("PJ", enabled);
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setGlobalAutoDewAggressiveness(unsigned agg)
 {
-    return control("DA", agg);
+    return m_device->control("DA", agg);
 }
 
 //-----------------------------------------------------------------------------
-bool PPBADV3::setAutoDewAgg(double values[], unsigned n)
+bool PPBADV3::setAutoDewAggressiveness(double values[], unsigned n)
 {
     if (n < DEW_HEATER_COUNT)
         return false;
@@ -726,45 +743,33 @@ bool PPBADV3::setAutoDewAgg(double values[], unsigned n)
     bool ok = true;
 
     for (unsigned channel = 0; channel < DEW_HEATER_COUNT; ++channel)
-        ok = control({"DA", channel}, static_cast<unsigned>(values[channel])) &&ok;
+        ok = m_device->control({"DA", channel}, static_cast<unsigned>(values[channel])) &&ok;
 
     return ok;
 }
 
 //-----------------------------------------------------------------------------
-bool PPBADV3::setDewDutyCycle(unsigned channel, unsigned percent)
-{
-    return control({"D", channel}, percent);
-}
-
-//-----------------------------------------------------------------------------
-bool PPBADV3::setUsbEnabled(unsigned channel, bool enabled)
-{
-    return control({"U", channel}, enabled);
-}
-
-//-----------------------------------------------------------------------------
 bool PPBADV3::setFocuserMaxSpeed(unsigned maxSpeed)
 {
-    return control("SS", maxSpeed);
+    return m_device->control("SS", maxSpeed);
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setFocuserMicrostepping(unsigned value)
 {
-    return control("MSTEP", value);
+    return m_device->control("MSTEP", value);
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setFocuserCurrentLimit(unsigned value)
 {
-    return control("MCUR", value);
+    return m_device->control("MCUR", value);
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::setFocuserHoldTorque(bool enabled)
 {
-    return control("MHLD", enabled);
+    return m_device->control("MHLD", enabled);
 }
 
 //-----------------------------------------------------------------------------
@@ -779,7 +784,7 @@ bool PPBADV3::setPowerOnBoot(ISState *states, int n)
     for (int channel = 0; channel < n; ++channel)
         mask.at(pos++) = states[channel] ? '1' : '0';
 
-    return control("PS", std::string_view(mask.data(), mask.size()));
+    return m_device->control("PS", std::string_view(mask.data(), mask.size()));
 }
 
 //-----------------------------------------------------------------------------
@@ -795,8 +800,7 @@ bool PPBADV3::doCyclePower()
 {
     // Query which ports are currently on.
     PowerStatus power;
-    auto outcome = query(power);
-    if (outcome.has_value())
+    if (auto outcome = m_device->query(power); outcome.has_value())
         return *outcome;
 
     // Turn off all power ports
@@ -844,13 +848,12 @@ bool PPBADV3::updateFirmwareVersion()
     struct Firmware
     {
         std::string version;
-        constexpr const char* code() { return "PV"; }
+        constexpr const char* opcode() { return "PV"; }
         void parse(Parser &in) { in >> version; }
     };
 
     Firmware firmware;
-    auto outcome = query(firmware);
-    if (outcome.has_value())
+    if (auto outcome = m_device->query(firmware); outcome.has_value())
         return *outcome;
 
     LOGF_INFO("Detected firmware %s", firmware.version.c_str());
@@ -863,8 +866,7 @@ bool PPBADV3::updateFirmwareVersion()
 bool PPBADV3::updatePowerPortStatus()
 {
     PowerStatus power;
-    auto outcome = poll(power);
-    if (outcome.has_value())
+    if (auto outcome = m_device->poll(power); outcome.has_value())
         return *outcome;
 
     updateSwitches(PI::PowerChannelsSP, power.portOn);
@@ -877,8 +879,7 @@ bool PPBADV3::updatePowerPortStatus()
 bool PPBADV3::updateAdjusterStatus()
 {
     AdjusterStatus adjuster;
-    auto outcome = poll(adjuster);
-    if (outcome.has_value())
+    if (auto outcome = m_device->poll(adjuster); outcome.has_value())
         return *outcome;
 
     updateNumbers(PI::VariableChannelVoltsNP, adjuster.voltage);
@@ -893,7 +894,7 @@ bool PPBADV3::updatePowerConsumption()
         std::array<float, CONSUMPTION_READING_COUNT> stats = {0};
         std::string uptime = 0;
 
-        constexpr const char *code() { return "PC"; }
+        constexpr const char *opcode() { return "PC"; }
 
         void parse(Parser &in)
         {
@@ -904,8 +905,7 @@ bool PPBADV3::updatePowerConsumption()
     };
 
     PowerConsumption consumption;
-    auto outcome = poll(consumption);
-    if (outcome.has_value())
+    if (auto outcome = m_device->poll(consumption); outcome.has_value())
         return *outcome;
 
     updateNumbers(PowerConsumptionNP, consumption.stats);
@@ -922,7 +922,7 @@ bool PPBADV3::updateStepperStatus()
         bool isRunning = false;
         bool isReversed = false;
 
-        constexpr const char *code() { return "SA"; }
+        constexpr const char *opcode() { return "SA"; }
 
         void parse(Parser &in)
         {
@@ -932,8 +932,7 @@ bool PPBADV3::updateStepperStatus()
     };
 
     StepperStatus stepper;
-    auto outcome = poll(stepper);
-    if (outcome.has_value())
+    if (auto outcome = m_device->poll(stepper); outcome.has_value())
         return *outcome;
 
     bool positionChanged = stepper.position != FocusAbsPosNP[0].getValue();
@@ -971,7 +970,7 @@ bool PPBADV3::updateUsbStatus()
     {
         std::array<bool, USB_COUNT> on;
 
-        constexpr const char *code() { return "UA"; }
+        constexpr const char *opcode() { return "UA"; }
 
         void parse(Parser &in)
         {
@@ -981,8 +980,7 @@ bool PPBADV3::updateUsbStatus()
     };
 
     UsbStatus usb;
-    auto outcome = poll(usb);
-    if (outcome.has_value())
+    if (auto outcome = m_device->poll(usb); outcome.has_value())
         return *outcome;
 
     updateSwitches(PI::USBPortSP, usb.on);
@@ -996,7 +994,7 @@ bool PPBADV3::updatePowerReadings()
     {
         std::array<float, N_POWER_SENSORS> values = {0};
 
-        constexpr const char *code() { return "VR"; }
+        constexpr const char *opcode() { return "VR"; }
 
         void parse(Parser &in)
         {
@@ -1014,8 +1012,7 @@ bool PPBADV3::updatePowerReadings()
     };
 
     PowerReadings readings;
-    auto outcome = poll(readings);
-    if (outcome.has_value())
+    if (auto outcome = m_device->poll(readings); outcome.has_value())
         return *outcome;
 
     updateNumbers(PI::PowerSensorsNP, readings.values);
@@ -1034,7 +1031,7 @@ bool PPBADV3::updateEnvironmentReadings()
         float dewpoint = 0;
         bool sensorOk = false;
 
-        constexpr const char *code() { return "ES"; }
+        constexpr const char *opcode() { return "ES"; }
 
         void parse(Parser &in)
         {
@@ -1044,8 +1041,7 @@ bool PPBADV3::updateEnvironmentReadings()
     };
 
     EnvironmentReadings environment;
-    auto outcome = poll(environment);
-    if (outcome.has_value())
+    if (auto outcome = m_device->poll(environment); outcome.has_value())
         return *outcome;
 
     if (environment.sensorOk)
@@ -1198,7 +1194,7 @@ bool PPBADV3::SetPowerPort(size_t port, bool enabled)
 bool PPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
 {
     int percent = static_cast<int>(dutyCycle);
-    return setDewDutyCycle(port + 1, enabled ? percent : 0);
+    return m_device->control({"D", unsigned(port)}, enabled ? percent : 0u);
 }
 
 //-----------------------------------------------------------------------------
@@ -1219,8 +1215,7 @@ bool PPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
     std::optional<unsigned> currentVoltage;
     std::optional<bool> currentEnabled;
     AdjusterStatus status;
-    auto outcome = query(status);
-    if (!outcome.has_value())
+    if (auto outcome = m_device->query(status); !outcome.has_value())
     {
         currentVoltage = status.voltage.at(port);
         currentEnabled = status.on.at(port);
@@ -1243,13 +1238,14 @@ bool PPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
 //-----------------------------------------------------------------------------
 bool PPBADV3::SetLEDEnabled(bool enabled)
 {
-    return setPowerLEDEnabled(enabled);
+    return m_device->control("PL", enabled);
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::SetAutoDewEnabled(size_t port, bool enabled)
 {
-    return setAutoDewEnabled(port + 1, enabled);
+    // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
+    return m_device->control({"ADW", unsigned(port)}, enabled);
 }
 
 //-----------------------------------------------------------------------------
@@ -1269,7 +1265,7 @@ bool PPBADV3::CyclePower()
 //-----------------------------------------------------------------------------
 bool PPBADV3::SetUSBPort(size_t port, bool enabled)
 {
-    return setUsbEnabled(port, enabled);
+    return m_device->control({"U", unsigned(port)}, enabled);
 }
 
 
@@ -1280,7 +1276,7 @@ bool PPBADV3::SetUSBPort(size_t port, bool enabled)
 //-----------------------------------------------------------------------------
 IPState PPBADV3::MoveAbsFocuser(uint32_t targetTicks)
 {
-    return control("SM", targetTicks) ? IPS_BUSY : IPS_ALERT;
+    return m_device->control("SM", targetTicks) ? IPS_BUSY : IPS_ALERT;
 }
 
 //-----------------------------------------------------------------------------
@@ -1288,26 +1284,26 @@ IPState PPBADV3::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 {
     // The device does not echo a leading positive sign in its response.
     int32_t signedTicks = (dir == FOCUS_INWARD) ? -int32_t(ticks) : int32_t(ticks);
-    return control("SG", signedTicks) ? IPS_BUSY : IPS_ALERT;
+    return m_device->control("SG", signedTicks) ? IPS_BUSY : IPS_ALERT;
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::AbortFocuser()
 {
-    Message response = request(Message("SH"));
+    Message response = m_device->request({"SH"});
     return response == "SH:1";
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::ReverseFocuser(bool enabled)
 {
-    return control("SR", enabled);
+    return m_device->control("SR", enabled);
 }
 
 //-----------------------------------------------------------------------------
 bool PPBADV3::SyncFocuser(uint32_t ticks)
 {
-    return control("SC", ticks);
+    return m_device->control("SC", ticks);
 }
 
 //-----------------------------------------------------------------------------
@@ -1396,7 +1392,7 @@ bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], 
         // Auto Dew Aggressiveness per Port
         if (AutoDewAggPerPortNP.isNameMatch(name))
         {
-            if (setAutoDewAgg(values, n))
+            if (setAutoDewAggressiveness(values, n))
             {
                 AutoDewAggPerPortNP.update(values, names, n);
                 AutoDewAggPerPortNP.setState(IPS_OK);
@@ -1510,7 +1506,7 @@ void PPBADV3::TimerHit()
 //-----------------------------------------------------------------------------
 bool PPBADV3::reboot()
 {
-    return send({"PF"});
+    return m_device->send({"PF"});
 }
 
 
@@ -1620,7 +1616,8 @@ bool PPBADV3::initProperties()
     FirmwareTP.fill(getDeviceName(), "FIRMWARE_INFO", "Firmware", FIRMWARE_TAB, IP_RO, 60, IPS_IDLE);
 
     // Serial Connection
-    // TODO: Who deletes this?
+    // TODO: Who deletes m_serialConnection?
+    m_device.emplace(getDeviceName());
     m_serialConnection = new Connection::Serial(this);
     m_serialConnection->registerHandshake([&]()
     {
