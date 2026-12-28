@@ -91,6 +91,15 @@ class PPBADV3 :
         virtual bool SetUSBPort(size_t port, bool enabled) override;
 
     private:
+        struct PowerStatus;
+        struct AdjusterStatus;
+
+        // Port Counts
+        static constexpr int POWER_PORT_COUNT = 4;
+        static constexpr int ADJUSTER_COUNT = 1;
+        static constexpr int DEW_HEATER_COUNT = 2;
+        static constexpr int USB_COUNT = 6;
+
         // Device Communications
         bool handshake();
 
@@ -104,12 +113,8 @@ class PPBADV3 :
         bool updatePowerReadings();
         bool updateEnvironmentReadings();
 
-        // Device Control
-        bool reboot();
-
         // Power
         bool setPowerEnabled(unsigned channel, bool on);
-        bool setPowerOnBoot(ISState * states, int n);
         bool getPowerOnBoot();
         bool doCyclePower();
 
@@ -117,94 +122,72 @@ class PPBADV3 :
         bool setAdjustableVoltage(unsigned channel, unsigned voltage);
         bool setAdjustableEnabled(unsigned channel, bool enabled);
 
-        // Dew
-        bool setGlobalAutoDewAggressiveness(unsigned value);
-        bool setAutoDewAggressiveness(double values[], unsigned n);
-
-        // Focuser
-        bool setFocuserMaxSpeed(unsigned maxSpeed);
-        bool setFocuserMicrostepping(unsigned value);
-        bool setFocuserCurrentLimit(unsigned value);
-        bool setFocuserHoldTorque(bool enabled);
-
-
-        ////////////////////////////////////////////////////////////////////////////////////
-        /// Main Control
-        ////////////////////////////////////////////////////////////////////////////////////
-        /// Reboot Device
-        INDI::PropertySwitch RebootSP {1};
-
-        // Power Consumption
-        INDI::PropertyNumber PowerConsumptionNP {3};
-        enum
-        {
-            CONSUMPTION_AVG_AMPS,
-            CONSUMPTION_AMP_HOURS,
-            CONSUMPTION_WATT_HOURS,
-            CONSUMPTION_READING_COUNT,
-        };
-
-        // Select which power is ON on bootup
-        INDI::PropertySwitch PowerOnBootSP {POWER_PORT_COUNT + ADJUSTER_COUNT};
-
-        ////////////////////////////////////////////////////////////////////////////////////
-        /// Dew Group
-        ////////////////////////////////////////////////////////////////////////////////////
-        // Auto Dew Aggressiveness (Global)
-        enum
-        {
-            AUTO_DEW_AGG,
-        };
-        INDI::PropertyNumber AutoDewAggNP {1};
-
-        // Auto Dew Aggressiveness per Port
-        INDI::PropertyNumber AutoDewAggPerPortNP {DEW_HEATER_COUNT};
-        enum
-        {
-            AUTO_DEW_AGG_1,
-            AUTO_DEW_AGG_2,
-        };
-
-        ////////////////////////////////////////////////////////////////////////////////////
-        /// Focuser
-        ////////////////////////////////////////////////////////////////////////////////////
-        // Focuser settings
-        INDI::PropertyNumber FocuserSettingsNP {4};
-        enum
-        {
-            SETTING_MAX_SPEED,
-            SETTING_MICROSTEPPING,
-            SETTING_CURRENT_LIMIT,
-            SETTING_HOLD_TORQUE
-        };
-
-        ////////////////////////////////////////////////////////////////////////////////////
-        /// Firmware
-        ////////////////////////////////////////////////////////////////////////////////////
-        INDI::PropertyText FirmwareTP {2};
-        enum
-        {
-            FIRMWARE_VERSION,
-            FIRMWARE_UPTIME
-        };
-
-        struct PowerStatus;
-        struct AdjusterStatus;
-
-        static constexpr const char *ENVIRONMENT_TAB {"Environment"};
-        static constexpr const char *POWER_TAB {"Power"};
-        static constexpr const char *DEW_TAB {"Dew"};
-        static constexpr const char *FIRMWARE_TAB {"Firmware"};
-
-        static constexpr int POWER_PORT_COUNT = 4;
-        static constexpr int DEW_HEATER_COUNT = 2;
-        static constexpr int ADJUSTER_COUNT = 1;
-        static constexpr int USB_COUNT = 6;
-
+        // Member variables
         std::optional<Tty> m_tty;
         std::optional<Device> m_device;
         Connection::Serial *m_serialConnection = nullptr;
         bool m_setupComplete = false;
+
+
+        //======================================================================
+        // Property Wrappers
+        //======================================================================
+
+        struct RebootProp
+        {
+            INDI::PropertySwitch prop{1};
+            void init(const char *deviceName);
+            bool onSwitch(const char *name, Device &device);
+        }
+        m_reboot;
+
+        struct ConsumptionProp
+        {
+            enum : unsigned { kAvgAmps, kAmpHours, kWattHours, kItemCount };
+            INDI::PropertyNumber prop{kItemCount};
+            void init(const char *deviceName);
+            void update(std::array<float, kItemCount> stats);
+        }
+        m_consumption;
+
+        struct PowerOnBootProp
+        {
+            INDI::PropertySwitch prop{POWER_PORT_COUNT + ADJUSTER_COUNT};
+            void init(const char *deviceName, const char *tab);
+            bool onSwitch(const char *name, ISState * states, char * names[], int n, Device &device);
+            void save(FILE *fp);
+        }
+        m_powerOnBoot;
+
+        struct AutoDewAggressivenessProp
+        {
+            INDI::PropertyNumber global{1};
+            INDI::PropertyNumber perPort{DEW_HEATER_COUNT};
+            void init(const char *deviceName, const char *tab);
+            bool onNumber(const char *name, double values[], char * names[], int n, Device &device);
+            void save(FILE *fp);
+        }
+        m_autoDewAggressiveness;
+
+        struct FocuserSettingsProp
+        {
+            enum : unsigned { kMaxSpeed, kMicrosteps, kCurrentLimit, kHoldTorque, kItemCount };
+            INDI::PropertyNumber prop{kItemCount};
+            void init(const char *deviceName);
+            bool onNumber(const char *name, double values[], char * names[], int n, Device &device);
+            void save(FILE *fp);
+        }
+        m_focuserSettings;
+
+        struct FirmwareProp
+        {
+            enum : unsigned { kVersion, kUptime, kItemCount };
+            INDI::PropertyText prop{kItemCount};
+            void init(const char *deviceName);
+            void setVersion(const std::string& version);
+            void updateUptime(const std::string& uptime);
+        }
+        m_firmware;
 };
 
 } // namespace PegasusAstro
