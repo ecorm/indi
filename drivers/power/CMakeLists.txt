@@ -51,6 +51,7 @@ install(TARGETS indi_pegasus_ppba RUNTIME DESTINATION bin)
 
 # ########## Pegasus Pocket Power Box Advance Gen 3 Driver ###############
 SET(pegasus_ppbadv3_SRC
+    pegasus_comms.cpp
     pegasus_ppbadv3.cpp)
 
 add_executable(indi_pegasus_ppbadv3 ${pegasus_ppbadv3_SRC})

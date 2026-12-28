@@ -41,7 +41,7 @@ namespace PegasusAstro
 //------------------------------------------------------------------------------
 Message &Message::operator<<(bool flag)
 {
-    return *this << (flag ? '1' : 0);
+    return *this << (flag ? '1' : '0');
 }
 
 //------------------------------------------------------------------------------
@@ -209,12 +209,21 @@ int Tty::read(Message &response)
         return status;
     }
 
-    // Strip carriage return
-    m_buffer.resize(count);
-    if (m_buffer.at(count - 1) == '\r')
-        m_buffer.resize(count - 1);
+    if (count < 2)
+    {
+        m_buffer.clear();
+        errno = ENOMSG;
+        response.fail(TTY_ERRNO);
+        return status;
+    }
+
+    // Strip line ending
+    m_buffer.resize(count - 1);
+    if (*(--m_buffer.end()) == '\r')
+        m_buffer.resize(count - 2);
 
     response.assign(m_buffer);
+    m_buffer.clear();
     return status;
 }
 
@@ -236,10 +245,10 @@ bool Device::send(const Message &command)
     LOGF_DEBUG("CMD <%s>", command.c_str());
 
     if (!m_tty)
-        return fail(TTY_PORT_FAILURE);
+        return failErrno(ENODEV);
 
     if (int status = m_tty->write(command); status != TTY_OK)
-        return fail(status);
+        return failTty(status);
 
     return true;
 }
@@ -250,33 +259,40 @@ Message Device::request(const Message &command)
     LOGF_DEBUG("CMD <%s>", command.c_str());
 
     Message response;
+    response.setOpcode(command.opcode());
+
+    if (!m_tty)
+    {
+        failErrno(ENODEV);
+        return response.fail(TTY_ERRNO);
+    }
+
     int status = TTY_OK;
 
-    if (m_tty)
+    for (int i = 0; i < 2; i++)
     {
-        response.setOpcode(command.opcode());
+        status = m_tty->write(command);
+        if (status != TTY_OK)
+            continue;
 
-        for (int i = 0; i < 2; i++)
-        {
-            status = m_tty->write(command);
-            if (status != TTY_OK)
-                continue;
-
-            status = m_tty->read(response);
-            if (status != TTY_OK)
-                continue;
-
-            LOGF_DEBUG("RES <%s>", response.c_str());
-            return response;
-        }
-    }
-    else
-    {
-        status = TTY_PORT_FAILURE;
+        status = m_tty->read(response);
+        if (status == TTY_OK)
+            break;
     }
 
-    fail(status);
-    response.fail(status);
+    if (status != TTY_OK)
+    {
+        failTty(status);
+        return response.fail(status);
+    }
+
+    if (response == ">>")
+    {
+        failErrno(ENOTSUP);
+        return response.fail(TTY_ERRNO);
+    }
+
+    LOGF_DEBUG("RES <%s>", response.c_str());
     return response;
 }
 
@@ -287,12 +303,19 @@ const char *Device::getDeviceName()
 }
 
 //------------------------------------------------------------------------------
-bool Device::fail(int ttyErrorCode)
+bool Device::failTty(int ttyErrorCode)
 {
     char reason[256];
     tty_error_msg(ttyErrorCode, reason, sizeof(reason));
     LOGF_ERROR("Serial TTY error: %s", reason);
     return false;
+}
+
+//------------------------------------------------------------------------------
+bool Device::failErrno(int errnoCode)
+{
+    errno = errnoCode;
+    return failTty(TTY_ERRNO);
 }
 
 //------------------------------------------------------------------------------

@@ -104,24 +104,6 @@ class PPBADV3 :
         bool updatePowerReadings();
         bool updateEnvironmentReadings();
 
-        template <typename P>
-        static bool updateSwitch(P prop, bool state, unsigned index = 0, IPState status = IPS_OK);
-
-        template <typename P, typename Range>
-        static bool updateSwitches(P &prop, const Range &states, IPState status = IPS_OK);
-
-        template <typename P, typename T>
-        static bool updateNumber(P &prop, T value, unsigned index = 0, IPState status = IPS_OK);
-
-        template <typename P, typename Range>
-        static bool updateNumbers(P &prop, const Range &values, IPState status = IPS_OK);
-
-        template <typename P, typename T>
-        static bool updateText(P &prop, T &&text, unsigned index = 0, IPState status = IPS_OK);
-
-        template <typename P, typename Range>
-        static bool updateTexts(P &prop, const Range &texts, IPState status = IPS_OK);
-
         // Device Control
         bool reboot();
 
@@ -163,7 +145,7 @@ class PPBADV3 :
         };
 
         // Select which power is ON on bootup
-        INDI::PropertySwitch PowerOnBootSP {POWER_PORT_COUNT};
+        INDI::PropertySwitch PowerOnBootSP {POWER_PORT_COUNT + ADJUSTER_COUNT};
 
         ////////////////////////////////////////////////////////////////////////////////////
         /// Dew Group

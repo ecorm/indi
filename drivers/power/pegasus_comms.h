@@ -44,7 +44,7 @@ class Opcode
     public:
         Opcode(std::string code) : m_code(std::move(code)) {}
 
-        Opcode(std::string prefix, std::size_t channel) : m_code(std::move(prefix) + std::to_string(channel)) {}
+        Opcode(std::string prefix, std::size_t channel) : m_code(std::move(prefix) + std::to_string(channel + 1)) {}
 
         std::string &&code() && { return std::move(m_code); }
 
@@ -109,7 +109,7 @@ class Message
             m_status = 0;
         }
 
-        void fail(int ttyErrorCode) { m_status = ttyErrorCode; }
+        Message &fail(int ttyErrorCode) { m_status = ttyErrorCode; return *this; }
 
         Message &operator<<(bool flag);
 
@@ -269,7 +269,7 @@ class Device
             if (response != command)
             {
                 errno = EBADMSG;
-                fail(TTY_ERRNO);
+                failTty(TTY_ERRNO);
                 return false;
             }
 
@@ -317,7 +317,8 @@ class Device
 
     private:
         const char *getDeviceName();
-        bool fail(int ttyErrorCode);
+        bool failTty(int ttyErrorCode);
+        bool failErrno(int errnoCode);
         bool check(const Parser &fields);
 
         std::map<std::string, Message> m_responseCache;

@@ -45,6 +45,134 @@ namespace
 //==============================================================================
 std::unique_ptr<PegasusAstro::PPBADV3> ppbadv3(new PegasusAstro::PPBADV3());
 
+
+//==============================================================================
+// Property Update Helpers
+//==============================================================================
+
+//------------------------------------------------------------------------------
+template <typename P>
+bool updateSwitch(P prop, bool state, unsigned index = 0, IPState status = IPS_OK)
+{
+    bool changed = false;
+    if (prop[index].getState() != state)
+    {
+        prop[index].setState(state ? ISS_ON : ISS_OFF);
+        changed = true;
+    }
+    if (changed)
+    {
+        prop.setState(status);
+        prop.apply();
+    }
+    return changed;
+}
+
+//------------------------------------------------------------------------------
+template <typename P, typename Range>
+bool updateSwitches(P &prop, const Range &states, IPState status = IPS_OK)
+{
+    unsigned i = 0;
+    bool changed = false;
+    for (bool state : states)
+    {
+        if (prop[i].getState() != state)
+        {
+            prop[i].setState(state ? ISS_ON : ISS_OFF);
+            changed = true;
+        }
+        ++i;
+    }
+    if (changed)
+    {
+        prop.setState(status);
+        prop.apply();
+    }
+    return changed;
+}
+
+//------------------------------------------------------------------------------
+template <typename P, typename T>
+bool updateNumber(P &prop, T value, unsigned index = 0, IPState status = IPS_OK)
+{
+    bool changed = false;
+    if (prop[index].getValue() != value)
+    {
+        prop[index].setValue(value);
+        changed = true;
+    }
+    if (changed)
+    {
+        prop.setState(status);
+        prop.apply();
+    }
+    return changed;
+}
+
+//------------------------------------------------------------------------------
+template <typename P, typename Range>
+bool updateNumbers(P &prop, const Range &values, IPState status = IPS_OK)
+{
+    unsigned i = 0;
+    bool changed = false;
+    for (auto value : values)
+    {
+        if (prop[i].getValue() != value)
+        {
+            prop[i].setValue(value);
+            changed = true;
+        }
+        ++i;
+    }
+    if (changed)
+    {
+        prop.setState(status);
+        prop.apply();
+    }
+    return changed;
+}
+
+//------------------------------------------------------------------------------
+template <typename P, typename T>
+bool updateText(P &prop, T &&text, unsigned index = 0, IPState status = IPS_OK)
+{
+    bool changed = false;
+    if (prop[index].getText() != text)
+    {
+        prop[index].setText(std::forward<T>(text));
+        changed = true;
+    }
+    if (changed)
+    {
+        prop.setState(status);
+        prop.apply();
+    }
+    return changed;
+}
+
+//------------------------------------------------------------------------------
+template <typename P, typename Range>
+bool updateTexts(P &prop, const Range &texts, IPState status = IPS_OK)
+{
+    unsigned i = 0;
+    bool changed = false;
+    for (const auto &text : texts)
+    {
+        if (prop[i].getText() != text)
+        {
+            prop[i].setText(text);
+            changed = true;
+        }
+        ++i;
+    }
+    if (changed)
+    {
+        prop.setState(status);
+        prop.apply();
+    }
+    return changed;
+}
+
 } // anonymous namespace
 
 
@@ -312,7 +440,7 @@ bool PPBADV3::updatePowerConsumption()
     struct PowerConsumption
     {
         std::array<float, CONSUMPTION_READING_COUNT> stats = {0};
-        std::string uptime = 0;
+        std::string uptime;
 
         constexpr const char *opcode() { return "PC"; }
 
@@ -479,126 +607,6 @@ bool PPBADV3::updateEnvironmentReadings()
     return true;
 }
 
-//------------------------------------------------------------------------------
-template <typename P>
-bool PPBADV3::updateSwitch(P prop, bool state, unsigned index, IPState status)
-{
-    bool changed = false;
-    if (prop[index].getState() != state)
-    {
-        prop[index].setState(state ? ISS_ON : ISS_OFF);
-        changed = true;
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
-}
-
-//------------------------------------------------------------------------------
-template <typename P, typename Range>
-bool PPBADV3::updateSwitches(P &prop, const Range &states, IPState status)
-{
-    unsigned i = 0;
-    bool changed = false;
-    for (bool state : states)
-    {
-        if (prop[i].getState() != state)
-        {
-            prop[i].setState(state ? ISS_ON : ISS_OFF);
-            changed = true;
-        }
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
-}
-
-//------------------------------------------------------------------------------
-template <typename P, typename T>
-bool PPBADV3::updateNumber(P &prop, T value, unsigned index, IPState status)
-{
-    bool changed = false;
-    if (prop[index].getValue() != value)
-    {
-        prop[index].setValue(value);
-        changed = true;
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
-}
-
-//------------------------------------------------------------------------------
-template <typename P, typename Range>
-bool PPBADV3::updateNumbers(P &prop, const Range &values, IPState status)
-{
-    unsigned i = 0;
-    bool changed = false;
-    for (auto value : values)
-    {
-        if (prop[i].getValue() != value)
-        {
-            prop[i].setValue(value);
-            changed = true;
-        }
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
-}
-
-//------------------------------------------------------------------------------
-template <typename P, typename T>
-bool PPBADV3::updateText(P &prop, T &&text, unsigned index, IPState status)
-{
-    unsigned i = 0;
-    bool changed = false;
-    if (prop[index].getText() != text)
-    {
-        prop[i].setText(std::forward<T>(text));
-        changed = true;
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
-}
-
-//------------------------------------------------------------------------------
-template <typename P, typename Range>
-bool PPBADV3::updateTexts(P &prop, const Range &texts, IPState status)
-{
-    unsigned i = 0;
-    bool changed = false;
-    for (const auto &text : texts)
-    {
-        if (prop[i].getText() != text)
-        {
-            prop[i].setText(text);
-            changed = true;
-        }
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
-}
 
 //////////////////////////////////////////////////////////////////////
 /// PowerInterface Implementation
@@ -912,7 +920,7 @@ void PPBADV3::TimerHit()
         updateStepperStatus();
         updateUsbStatus();
         updatePowerReadings();
-        updateWeather();
+        updateEnvironmentReadings();
     }
 
     SetTimer(getCurrentPollingPeriod());
@@ -995,10 +1003,17 @@ bool PPBADV3::initProperties()
 
     // Power on Boot
     // TODO: Initialize states with PS command result
-    for (int i = 0; i < POWER_PORT_COUNT; ++i)
+    int pobChannel = 0;
+    for (int i = 1; i <= POWER_PORT_COUNT; ++i)
     {
-        std::string port = std::to_string(i + 1);
-        PowerOnBootSP[i].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
+        std::string port = std::to_string(i);
+        PowerOnBootSP[pobChannel++].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
+    }
+    for (int i = 1; i <= ADJUSTER_COUNT; ++i)
+    {
+        PowerOnBootSP[pobChannel].fill("POWER_PORT_" + std::to_string(pobChannel + 1),
+                                       "Adjustable Voltage Port " + std::to_string(i), ISS_ON);
+        ++pobChannel;
     }
     PowerOnBootSP.fill(getDeviceName(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 
