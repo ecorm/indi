@@ -40,19 +40,19 @@ namespace PegasusAstro
 namespace
 {
 
-//==============================================================================================
+//==============================================================================
 // Global driver singleton
-//==============================================================================================
+//==============================================================================
 std::unique_ptr<PegasusAstro::PPBADV3> ppbadv3(new PegasusAstro::PPBADV3());
 
 } // anonymous namespace
 
 
-//==============================================================================================
+//==============================================================================
 // Query Structs
-//==============================================================================================
+//==============================================================================
 
-//----------------------------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 struct PPBADV3::PowerStatus
 {
     std::array<bool, POWER_PORT_COUNT> portOn = {false};
@@ -70,7 +70,7 @@ struct PPBADV3::PowerStatus
     }
 };
 
-//----------------------------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 struct PPBADV3::AdjusterStatus
 {
     std::array<unsigned, ADJUSTER_COUNT> voltage = {0};
@@ -87,11 +87,11 @@ struct PPBADV3::AdjusterStatus
 };
 
 
-//==============================================================================================
+//==============================================================================
 // PPBADV3
-//==============================================================================================
+//==============================================================================
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 PPBADV3::PPBADV3() : INDI::DefaultDevice(),
     INDI::FocuserInterface(this),
     INDI::WeatherInterface(this),
@@ -100,13 +100,13 @@ PPBADV3::PPBADV3() : INDI::DefaultDevice(),
     setVersion(1, 0);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 const char * PPBADV3::getDefaultName()
 {
     return "Pegasus PPBADV3";
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::handshake()
 {
     m_tty.emplace(m_serialConnection->getPortFD());
@@ -130,13 +130,13 @@ bool PPBADV3::handshake()
 /// Control Methods
 //////////////////////////////////////////////////////////////////////
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setPowerEnabled(unsigned channel, bool on)
 {
     return m_device->control({"P", channel}, on ? 100u : 0u);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setAdjustableVoltage(unsigned channel, unsigned voltage)
 {
     if (channel != 0u || voltage <= 1u)
@@ -144,7 +144,7 @@ bool PPBADV3::setAdjustableVoltage(unsigned channel, unsigned voltage)
     return m_device->control("PJ", voltage);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setAdjustableEnabled(unsigned channel, bool enabled)
 {
     if (channel != 0u)
@@ -152,13 +152,13 @@ bool PPBADV3::setAdjustableEnabled(unsigned channel, bool enabled)
     return m_device->control("PJ", enabled);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setGlobalAutoDewAggressiveness(unsigned agg)
 {
     return m_device->control("DA", agg);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setAutoDewAggressiveness(double values[], unsigned n)
 {
     if (n < DEW_HEATER_COUNT)
@@ -172,31 +172,31 @@ bool PPBADV3::setAutoDewAggressiveness(double values[], unsigned n)
     return ok;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setFocuserMaxSpeed(unsigned maxSpeed)
 {
     return m_device->control("SS", maxSpeed);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setFocuserMicrostepping(unsigned value)
 {
     return m_device->control("MSTEP", value);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setFocuserCurrentLimit(unsigned value)
 {
     return m_device->control("MCUR", value);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setFocuserHoldTorque(bool enabled)
 {
     return m_device->control("MHLD", enabled);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::setPowerOnBoot(ISState *states, int n)
 {
     // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
@@ -207,7 +207,7 @@ bool PPBADV3::setPowerOnBoot(ISState *states, int n)
     return m_device->control("PS", mask);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::getPowerOnBoot()
 {
     // TODO
@@ -215,7 +215,7 @@ bool PPBADV3::getPowerOnBoot()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::doCyclePower()
 {
     // Query which ports are currently on.
@@ -261,7 +261,7 @@ bool PPBADV3::doCyclePower()
 /// Updates
 //////////////////////////////////////////////////////////////////////
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::updateFirmwareVersion()
 {
     // Response: PV:<version>
@@ -282,7 +282,7 @@ bool PPBADV3::updateFirmwareVersion()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::updatePowerPortStatus()
 {
     PowerStatus power;
@@ -295,7 +295,7 @@ bool PPBADV3::updatePowerPortStatus()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::updateAdjusterStatus()
 {
     AdjusterStatus adjuster;
@@ -306,7 +306,7 @@ bool PPBADV3::updateAdjusterStatus()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::updatePowerConsumption()
 {
     struct PowerConsumption
@@ -333,7 +333,7 @@ bool PPBADV3::updatePowerConsumption()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::updateStepperStatus()
 {
     struct StepperStatus
@@ -381,7 +381,7 @@ bool PPBADV3::updateStepperStatus()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::updateUsbStatus()
 {
     // TODO: UPB3 code remarks that "USB data may not always be available".
@@ -407,7 +407,7 @@ bool PPBADV3::updateUsbStatus()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::updatePowerReadings()
 {
     struct PowerReadings
@@ -439,7 +439,7 @@ bool PPBADV3::updatePowerReadings()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::updateEnvironmentReadings()
 {
     // TODO: UPB3 code remarks that "ES data may not always be available"
@@ -479,7 +479,7 @@ bool PPBADV3::updateEnvironmentReadings()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 template <typename P>
 bool PPBADV3::updateSwitch(P prop, bool state, unsigned index, IPState status)
 {
@@ -497,7 +497,7 @@ bool PPBADV3::updateSwitch(P prop, bool state, unsigned index, IPState status)
     return changed;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 template <typename P, typename Range>
 bool PPBADV3::updateSwitches(P &prop, const Range &states, IPState status)
 {
@@ -519,7 +519,7 @@ bool PPBADV3::updateSwitches(P &prop, const Range &states, IPState status)
     return changed;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 template <typename P, typename T>
 bool PPBADV3::updateNumber(P &prop, T value, unsigned index, IPState status)
 {
@@ -537,7 +537,7 @@ bool PPBADV3::updateNumber(P &prop, T value, unsigned index, IPState status)
     return changed;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 template <typename P, typename Range>
 bool PPBADV3::updateNumbers(P &prop, const Range &values, IPState status)
 {
@@ -559,7 +559,7 @@ bool PPBADV3::updateNumbers(P &prop, const Range &values, IPState status)
     return changed;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 template <typename P, typename T>
 bool PPBADV3::updateText(P &prop, T &&text, unsigned index, IPState status)
 {
@@ -578,7 +578,7 @@ bool PPBADV3::updateText(P &prop, T &&text, unsigned index, IPState status)
     return changed;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 template <typename P, typename Range>
 bool PPBADV3::updateTexts(P &prop, const Range &texts, IPState status)
 {
@@ -604,20 +604,20 @@ bool PPBADV3::updateTexts(P &prop, const Range &texts, IPState status)
 /// PowerInterface Implementation
 //////////////////////////////////////////////////////////////////////
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::SetPowerPort(size_t port, bool enabled)
 {
     return setPowerEnabled(port, enabled);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
 {
     int percent = static_cast<int>(dutyCycle);
     return m_device->control({"D", port}, enabled ? percent : 0u);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
 {
     // The device does not support fractional voltages.
@@ -655,20 +655,20 @@ bool PPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
     return ok;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::SetLEDEnabled(bool enabled)
 {
     return m_device->control("PL", enabled);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::SetAutoDewEnabled(size_t port, bool enabled)
 {
     // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
     return m_device->control({"ADW", port}, enabled);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::CyclePower()
 {
     LOG_INFO("Starting port power cycling...");
@@ -682,7 +682,7 @@ bool PPBADV3::CyclePower()
     return ok;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::SetUSBPort(size_t port, bool enabled)
 {
     return m_device->control({"U", port}, enabled);
@@ -693,13 +693,13 @@ bool PPBADV3::SetUSBPort(size_t port, bool enabled)
 /// FocuserInterface Implementation
 //////////////////////////////////////////////////////////////////////
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 IPState PPBADV3::MoveAbsFocuser(uint32_t targetTicks)
 {
     return m_device->control("SM", targetTicks) ? IPS_BUSY : IPS_ALERT;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 IPState PPBADV3::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 {
     // The device does not echo a leading positive sign in its response.
@@ -707,26 +707,26 @@ IPState PPBADV3::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
     return m_device->control("SG", signedTicks) ? IPS_BUSY : IPS_ALERT;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::AbortFocuser()
 {
     Message response = m_device->request({"SH"});
     return response == "SH:1";
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::ReverseFocuser(bool enabled)
 {
     return m_device->control("SR", enabled);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::SyncFocuser(uint32_t ticks)
 {
     return m_device->control("SC", ticks);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::SetFocuserBacklash(int32_t steps)
 {
     // PPBADV3 doesn't have explicit backlash command in documentation
@@ -736,7 +736,7 @@ bool PPBADV3::SetFocuserBacklash(int32_t steps)
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::SetFocuserBacklashEnabled(bool enabled)
 {
     // PPBADV3 doesn't have explicit backlash command in documentation
@@ -750,7 +750,7 @@ bool PPBADV3::SetFocuserBacklashEnabled(bool enabled)
 /// Parameter Handlers
 //////////////////////////////////////////////////////////////////////
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states, char * names[], int n)
 {
     if (dev && std::string_view(dev) == getDeviceName())
@@ -787,7 +787,7 @@ bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states,
     return DefaultDevice::ISNewSwitch(dev, name, states, names, n);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], char * names[], int n)
 {
     if (dev && std::string_view(dev) == getDeviceName())
@@ -857,7 +857,7 @@ bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], 
     return INDI::DefaultDevice::ISNewNumber(dev, name, values, names, n);
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::ISNewText(const char * dev, const char * name, char * texts[], char * names[], int n)
 {
     if (dev && std::string_view(dev) == getDeviceName())
@@ -875,7 +875,7 @@ bool PPBADV3::ISNewText(const char * dev, const char * name, char * texts[], cha
 /// Config
 //////////////////////////////////////////////////////////////////////
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::saveConfigItems(FILE * fp)
 {
     INDI::DefaultDevice::saveConfigItems(fp);
@@ -896,7 +896,7 @@ bool PPBADV3::saveConfigItems(FILE * fp)
 /// Timer
 //////////////////////////////////////////////////////////////////////
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 void PPBADV3::TimerHit()
 {
     if (!isConnected() || m_setupComplete == false)
@@ -923,7 +923,7 @@ void PPBADV3::TimerHit()
 /// Reboot
 //////////////////////////////////////////////////////////////////////
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::reboot()
 {
     return m_device->send("PF");
@@ -934,7 +934,7 @@ bool PPBADV3::reboot()
 /// Properties
 //////////////////////////////////////////////////////////////////////
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::initProperties()
 {
     INDI::DefaultDevice::initProperties();
@@ -1039,7 +1039,7 @@ bool PPBADV3::initProperties()
     return true;
 }
 
-//-----------------------------------------------------------------------------
+//------------------------------------------------------------------------------
 bool PPBADV3::updateProperties()
 {
     INDI::DefaultDevice::updateProperties();
