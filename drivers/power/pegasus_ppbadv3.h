@@ -28,14 +28,10 @@
 #include "indifocuserinterface.h"
 #include "indiweatherinterface.h"
 #include "indipowerinterface.h"
+#include "pegasus_comms.h"
 
-#include <array>
 #include <cstdint>
 #include <optional>
-#include <map>
-#include <string_view>
-#include <type_traits>
-#include <utility>
 
 //-----------------------------------------------------------------------------
 namespace Connection
@@ -45,208 +41,6 @@ class Serial;
 
 namespace PegasusAstro
 {
-
-//----------------------------------------------------------------------------------------------
-class Opcode
-{
-    public:
-        Opcode(const char *code);
-
-        Opcode(std::string code);
-
-        Opcode(const char *prefix, unsigned channel);
-
-        Opcode(std::string prefix, unsigned channel);
-
-        std::string &&code() &&;
-
-    private:
-        std::string m_code;
-};
-
-//----------------------------------------------------------------------------------------------
-class Decimal
-{
-    public:
-        Decimal(float value, unsigned precision) : m_value(value), m_precision(precision) {}
-
-        float value() const { return m_value; }
-
-        unsigned precision() const { return m_precision; }
-
-    private:
-        float m_value = 0;
-        unsigned m_precision = 0;
-};
-
-//----------------------------------------------------------------------------------------------
-class Message
-{
-    public:
-        Message();
-
-        template <typename... Args>
-        Message(Opcode code, Args &&...args);
-
-        const std::string &opcode() const;
-
-        void setOpcode(std::string code);
-
-        bool ok() const;
-
-        int status() const;
-
-        unsigned size() const;
-
-        const char * c_str() const;
-
-        std::string_view view() const;
-
-        void assign(std::string_view sv);
-
-        void clear();
-
-        void fail(int ttyErrorCode);
-
-        Message &operator<<(bool flag);
-
-        Message &operator<<(char c);
-
-        template <typename T, std::enable_if_t<std::is_integral_v<T>, bool> = 0>
-        Message &operator<<(T number);
-
-        Message &operator<<(Decimal number);
-
-        Message &operator<<(std::string_view sv);
-
-        bool operator==(std::string_view sv) const;
-
-        bool operator!=(std::string_view sv) const;
-
-        bool operator==(const Message &rhs) const;
-
-        bool operator!=(const Message &rhs) const;
-
-    private:
-        static constexpr char kDelimiter = ':';
-        std::string m_buffer;
-        std::string m_opcode;
-        int m_status = TTY_OK;
-};
-
-
-//----------------------------------------------------------------------------------------------
-class Parser
-{
-    public:
-        // TODO: Consider making Parser take ownership of the Message.
-        explicit Parser(const Message &response);
-
-        // The message must outlive the parser and returned views.
-        explicit Parser(Message &&) = delete;
-
-        bool nextFlag();
-
-        std::int32_t nextInteger();
-
-        float nextFloat();
-
-        std::string_view nextText();
-
-        void skip();
-
-        void fail(std::string error);
-
-        bool ok() const;
-
-        const Message &response() const;
-
-        const std::string &error() const;
-
-        Parser &operator>>(bool &flag);
-
-        template <typename T, std::enable_if_t<std::is_integral_v<T>, bool> = 0>
-        Parser & operator>>(T &number);
-
-        template <typename T, std::enable_if_t<std::is_floating_point_v<T>, bool> = 0>
-        Parser & operator>>(T &number);
-
-        Parser &operator>>(std::string_view &text);
-
-        Parser &operator>>(std::string &text);
-
-        Parser &operator>>(decltype(std::ignore));
-
-        template <typename T, std::size_t N>
-        Parser &operator>>(std::array<T, N> &array);
-
-        template <typename T, std::enable_if_t<!std::is_arithmetic_v<T>, bool> = 0>
-        Parser & operator>>(T &object);
-
-    private:
-        static constexpr char kDelimiter = ':';
-
-        std::string m_error;
-        std::string_view m_text;
-        const Message* m_response = nullptr;
-        bool m_done = false;
-};
-
-//----------------------------------------------------------------------------------------------
-class Tty
-{
-    public:
-        explicit Tty(int portFD);
-
-        void drain();
-
-        int write(const Message &command);
-
-        int read(Message &response);
-
-    private:
-        static constexpr unsigned kLineLimit = 77;
-        static constexpr unsigned kCapacity = kLineLimit + sizeof('\r') + sizeof('\n');
-        static constexpr char kDelimiter = ':';
-        static constexpr int kTimeout = 3;
-        std::string m_buffer;
-        int m_fd{0};
-};
-
-//-----------------------------------------------------------------------------
-class Device
-{
-    public:
-        explicit Device(const char *deviceName);
-
-        void connect(Tty *tty);
-
-        void drain();
-
-        bool send(const Message &command);
-
-        Message request(const Message &command);
-
-        template <typename... Args>
-        bool control(Opcode opcode, Args&&... args);
-
-        template <typename T>
-        std::optional<bool> query(T &status);
-
-        template <typename T>
-        std::optional<bool> poll(T &status);
-
-        void forget(const std::string& opcode);
-
-    private:
-        const char *getDeviceName();
-        bool fail(int ttyErrorCode);
-        bool check(const Parser &fields);
-
-        std::map<std::string, Message> m_responseCache;
-        const char *m_deviceName{nullptr};
-        Tty *m_tty{nullptr};
-};
 
 //-----------------------------------------------------------------------------
 class PPBADV3 :
@@ -427,7 +221,6 @@ class PPBADV3 :
 
         std::optional<Tty> m_tty;
         std::optional<Device> m_device;
-        std::map<std::string, Message> m_responseCache;
         Connection::Serial *m_serialConnection = nullptr;
         bool m_setupComplete = false;
 };

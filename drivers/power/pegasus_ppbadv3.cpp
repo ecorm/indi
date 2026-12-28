@@ -23,18 +23,14 @@
 *******************************************************************************/
 
 #include "pegasus_ppbadv3.h"
-#include "indicom.h"
 #include "connectionplugins/connectionserial.h"
 
-#include <charconv>
+#include <array>
 #include <cmath>
-#include <cstring>
-#include <iomanip>
-#include <iterator>
-#include <limits>
 #include <memory>
 #include <string>
-#include <sstream>
+#include <utility>
+
 #include <termios.h>
 #include <sys/ioctl.h>
 
@@ -92,514 +88,6 @@ struct PPBADV3::AdjusterStatus
 
 
 //==============================================================================================
-// MessageCode
-//==============================================================================================
-
-Opcode::Opcode(const char *code)
-    : m_code(code)
-{}
-
-Opcode::Opcode(std::string code)
-    : m_code(std::move(code))
-{}
-
-Opcode::Opcode(const char *prefix, unsigned channel)
-    : Opcode(std::string(prefix), channel)
-{}
-
-Opcode::Opcode(std::string prefix, unsigned channel)
-{
-    using Limits = std::numeric_limits<std::uint8_t>;
-    if (channel + 1 > Limits::max())
-        throw std::out_of_range("MessageCode channel out of range");
-
-    auto prefixSize = prefix.size();
-    auto port = static_cast<std::uint8_t>(channel + 1u);
-
-    m_code = std::move(prefix);
-    m_code.resize(prefixSize + Limits::digits10 + 1);
-
-    char *first = m_code.data() + prefixSize;
-    char *last = m_code.data() + m_code.size();
-    char *ptr = std::to_chars(first, last, port).ptr;
-    auto digitCount = std::distance(first, ptr);
-    m_code.resize(prefixSize + digitCount);
-}
-
-std::string &&Opcode::code()&& {return std::move(m_code);}
-
-
-//==============================================================================================
-// Message
-//==============================================================================================
-
-Message::Message() = default;
-
-template <typename... Args>
-Message::Message(Opcode opcode, Args &&...args)
-    : m_opcode(std::move(opcode).code())
-{
-    m_buffer = m_opcode;
-    if constexpr (sizeof...(Args) != 0)
-        (*this << ... << args);
-}
-
-const std::string &Message::opcode() const { return m_opcode; }
-
-void Message::setOpcode(std::string code) { m_opcode = std::move(code); }
-
-bool Message::ok() const { return m_status == TTY_OK; }
-
-int Message::status() const { return m_status; }
-
-unsigned Message::size() const { return m_buffer.size(); }
-
-const char *Message::c_str() const { return m_buffer.c_str(); }
-
-std::string_view Message::view() const { return m_buffer; }
-
-void Message::assign(std::string_view sv) { m_buffer = sv; }
-
-void Message::clear()
-{
-    m_buffer.clear();
-    m_status = TTY_OK;
-}
-
-void Message::fail(int ttyErrorCode) { m_status = ttyErrorCode; }
-
-Message &Message::operator<<(bool flag) { return *this << (flag ? '1' : 0); }
-
-Message &Message::operator<<(char c)
-{
-    m_buffer += kDelimiter;
-    m_buffer += c;
-    return *this;
-}
-
-template <typename T, std::enable_if_t<std::is_integral_v<T>, bool>>
-Message &Message::operator<<(T number)
-{
-    m_buffer += kDelimiter;
-    m_buffer += std::to_string(number);
-    return *this;
-}
-
-Message &Message::operator<<(Decimal number)
-{
-    std::ostringstream oss;
-    oss << std::setprecision(number.precision()) << number.value();
-    m_buffer += kDelimiter;
-    m_buffer += oss.str();
-    return *this;
-}
-
-Message &Message::operator<<(std::string_view sv)
-{
-    m_buffer += kDelimiter;
-    m_buffer += sv;
-    return *this;
-}
-
-bool Message::operator==(std::string_view sv) const
-{
-    return m_buffer == sv;
-}
-
-bool Message::operator!=(std::string_view sv) const
-{
-    return m_buffer != sv;
-}
-
-bool Message::operator==(const Message &rhs) const
-{
-    return m_buffer == rhs.m_buffer;
-}
-
-bool Message::operator!=(const Message &rhs) const
-{
-    return m_buffer != rhs.m_buffer;
-}
-
-
-//==============================================================================================
-// Parser
-//==============================================================================================
-
-Parser::Parser(const Message &response)
-    : m_text(response.c_str(), response.size()),
-      m_response(&response)
-{
-    if (nextText() != response.opcode())
-        fail("mismatched command code");
-}
-
-bool Parser::nextFlag()
-{
-    std::string_view token(nextText());
-    if (token == "1")
-        return true;
-    if (token != "0")
-        fail("invalid boolean field");
-    return false;
-}
-
-std::int32_t Parser::nextInteger()
-{
-    std::string_view token(nextText());
-    std::int32_t n = 0;
-    const char *end = token.data() + token.size();
-    auto [ptr, ec] = std::from_chars(token.data(), end, n);
-    if ((ec != std::errc()) || (ptr != end))
-    {
-        fail("invalid integer number field");
-        return 0;
-    }
-    return n;
-}
-
-float Parser::nextFloat()
-{
-    std::string_view token(nextText());
-    float x = 0;
-    const char *end = token.data() + token.size();
-    auto [ptr, ec] = std::from_chars(token.data(), end, x);
-    if ((ec != std::errc()) || (ptr != end))
-    {
-        fail("invalid floating point number field");
-        return 0;
-    }
-    return x;
-}
-
-std::string_view Parser::nextText()
-{
-    if (m_done)
-    {
-        fail("insufficient fields");
-        return {};
-    }
-
-    auto pos = m_text.find(kDelimiter);
-    std::string_view token = m_text.substr(0, pos);
-    if (pos == std::string_view::npos)
-        m_done = true;
-    else
-        m_text.remove_prefix(pos + 1);
-    return token;
-}
-
-void Parser::skip()
-{
-    nextText();
-}
-
-void Parser::fail(std::string error)
-{
-    if (ok())
-        m_error = std::move(error);
-}
-
-bool Parser::ok() const
-{
-    return m_error.empty();
-}
-
-const Message &Parser::response() const
-{
-    return *m_response;
-}
-
-const std::string &Parser::error() const
-{
-    return m_error;
-}
-
-Parser &Parser::operator>>(bool &flag)
-{
-    flag = nextFlag();
-    return *this;
-}
-
-template <typename T, std::enable_if_t<std::is_integral_v<T>, bool>>
-Parser &Parser::operator>>(T &number)
-{
-    number = nextInteger();
-    return *this;
-}
-
-template <typename T, std::enable_if_t<std::is_floating_point_v<T>, bool>>
-Parser &Parser::operator>>(T &number)
-{
-    number = nextFloat();
-    return *this;
-}
-
-Parser &Parser::operator>>(std::string_view &text)
-{
-    text = nextText();
-    return *this;
-}
-
-Parser &Parser::operator>>(std::string &text)
-{
-    text = nextText();
-    return *this;
-}
-
-Parser &Parser::operator>>(decltype(std::ignore))
-{
-    skip();
-    return *this;
-}
-
-template <typename T, std::size_t N>
-Parser &Parser::operator>>(std::array<T, N> &array)
-{
-    for (auto &elem : array)
-        *this >> elem;
-    return *this;
-}
-
-template < typename T, std::enable_if_t < !std::is_arithmetic_v<T>, bool >>
-Parser &Parser::operator>>(T &object)
-{
-    object.parse(*this);
-    return *this;
-}
-
-
-//==============================================================================================
-// Tty
-//==============================================================================================
-
-//----------------------------------------------------------------------------------------------
-Tty::Tty(int portFD)
-    : m_fd(portFD)
-{
-    m_buffer.reserve(kCapacity);
-}
-
-//-----------------------------------------------------------------------------
-void Tty::drain()
-{
-    // Consume any leftover read bytes from previous session.
-    char buffer[MAXRBUF];
-    int nbytes_read = 0;
-    tty_read(m_fd, buffer, MAXRBUF, 0, &nbytes_read);
-    tcflush(m_fd, TCIOFLUSH);
-}
-
-//----------------------------------------------------------------------------------------------
-int Tty::write(const Message &command)
-{
-    // From the PPBADV3 Command Reference:
-    //
-    //   Serial: input lines are limited to 79 characters. Extra characters are dropped and
-    //   the first 79 are still executed.
-    //
-    // The message size is limited to 77 characters here to ensure that the device interprets
-    // the \r\n line ending instead of dropping it.
-    if (command.size() > kLineLimit)
-    {
-        errno = EMSGSIZE;
-        return TTY_ERRNO;
-    }
-
-    int count = 0;
-    tcflush(m_fd, TCIOFLUSH);
-    m_buffer = command.view();
-    m_buffer += "\r\n";
-    return tty_write(m_fd, m_buffer.data(), m_buffer.size(), &count);
-}
-
-//----------------------------------------------------------------------------------------------
-int Tty::read(Message &response)
-{
-    m_buffer.resize(kCapacity);
-    int count = 0;
-    int status = tty_nread_section(m_fd, m_buffer.data(), m_buffer.size(), '\n', kTimeout, &count);
-    tcflush(m_fd, TCIOFLUSH);
-    if (status != TTY_OK)
-    {
-        m_buffer.clear();
-        response.fail(status);
-        return status;
-    }
-
-    // Strip carriage return
-    m_buffer.resize(count);
-    if (m_buffer.at(count - 1) == '\r')
-        m_buffer.resize(count - 1);
-
-    response.assign(m_buffer);
-    return status;
-}
-
-
-//==============================================================================================
-// Device
-//==============================================================================================
-
-//----------------------------------------------------------------------------------------------
-Device::Device(const char *deviceName)
-    : m_deviceName(deviceName)
-{}
-
-//-----------------------------------------------------------------------------
-void Device::connect(Tty *tty)
-{
-    m_tty = tty;
-}
-
-//-----------------------------------------------------------------------------
-void Device::drain()
-{
-    if (m_tty)
-        m_tty->drain();
-}
-
-//----------------------------------------------------------------------------------------------
-bool Device::send(const Message &command)
-{
-    LOGF_DEBUG("CMD <%s>", command.c_str());
-
-    if (!m_tty)
-        return fail(TTY_PORT_FAILURE);
-
-    if (int status = m_tty->write(command); status != TTY_OK)
-        return fail(status);
-
-    return true;
-}
-
-//----------------------------------------------------------------------------------------------
-Message Device::request(const Message &command)
-{
-    LOGF_DEBUG("CMD <%s>", command.c_str());
-
-    Message response;
-    int status = TTY_OK;
-
-    if (m_tty)
-    {
-        response.setOpcode(command.opcode());
-
-        for (int i = 0; i < 2; i++)
-        {
-            status = m_tty->write(command);
-            if (status != TTY_OK)
-                continue;
-
-            status = m_tty->read(response);
-            if (status != TTY_OK)
-                continue;
-
-            LOGF_DEBUG("RES <%s>", response.c_str());
-            return response;
-        }
-    }
-    else
-    {
-        status = TTY_PORT_FAILURE;
-    }
-
-    fail(status);
-    response.fail(status);
-    return response;
-}
-
-//-----------------------------------------------------------------------------
-template <typename... Args>
-bool Device::control(Opcode opcode, Args &&... args)
-{
-    Message command(std::move(opcode), std::forward<Args>(args)...);
-    Message response = request(command);
-    if (!response.ok())
-        return false;
-
-    if (response != command)
-    {
-        LOGF_WARN("Invalid device acknowledgement <%s> for command <%s>", response.c_str(), command.c_str());
-        return false;
-    }
-
-    return true;
-}
-
-//-----------------------------------------------------------------------------
-template <typename T>
-std::optional<bool> Device::query(T &status)
-{
-    Message response = request(Message(status.opcode()));
-    if (!response.ok())
-        return false;
-
-    Parser fields(response);
-    fields >> status;
-    if (!check(fields))
-        return false;
-
-    return std::nullopt;
-}
-
-//-----------------------------------------------------------------------------
-template <typename T>
-std::optional<bool> Device::poll(T &status)
-{
-    Message command(status.opcode());
-    Message response = request(command);
-    if (!response.ok())
-        return false;
-
-    Message &cachedResponse = m_responseCache[command.opcode()];
-    if (response == cachedResponse)
-        return true;
-
-    Parser fields(response);
-    fields >> status;
-    if (!check(fields))
-        return false;
-
-    cachedResponse = std::move(response);
-
-    return std::nullopt;
-}
-
-//----------------------------------------------------------------------------------------------
-void Device::forget(const std::string &opcode)
-{
-    m_responseCache.erase(opcode);
-}
-
-//----------------------------------------------------------------------------------------------
-const char *Device::getDeviceName()
-{
-    return m_deviceName;
-}
-
-//----------------------------------------------------------------------------------------------
-bool Device::fail(int ttyErrorCode)
-{
-    char errorMessage[MAXRBUF];
-    tty_error_msg(ttyErrorCode, errorMessage, MAXRBUF);
-    LOGF_ERROR("Serial TTY error: %s", errorMessage);
-    return false;
-}
-
-//-----------------------------------------------------------------------------
-bool Device::check(const Parser &p)
-{
-    if (!p.ok())
-    {
-        LOGF_WARN("Invalid <%s> response to <%s> command: %s",
-                  p.response().c_str(), p.response().opcode().c_str(), p.error().c_str());
-        return false;
-    }
-    return true;
-}
-
-//==============================================================================================
 // PPBADV3
 //==============================================================================================
 
@@ -624,7 +112,7 @@ bool PPBADV3::handshake()
     m_tty.emplace(m_serialConnection->getPortFD());
     m_device->connect(&m_tty.value());
 
-    Message response = m_device->request({"P#"});
+    Message response = m_device->request("P#");
 
     // Check device identification
     if (response.view().find("PPBADV3") == std::string_view::npos)
@@ -1126,7 +614,7 @@ bool PPBADV3::SetPowerPort(size_t port, bool enabled)
 bool PPBADV3::SetDewPort(size_t port, bool enabled, double dutyCycle)
 {
     int percent = static_cast<int>(dutyCycle);
-    return m_device->control({"D", unsigned(port)}, enabled ? percent : 0u);
+    return m_device->control({"D", port}, enabled ? percent : 0u);
 }
 
 //-----------------------------------------------------------------------------
@@ -1138,7 +626,7 @@ bool PPBADV3::SetVariablePort(size_t port, bool enabled, double voltage)
     // If a fractional voltage was passed in, force an update of the VariableChannelVoltsNP
     // property so that the user sees that the actual voltage is not fractional.
     if (voltage != truncatedVoltage)
-        m_responseCache.erase("AJ");
+        m_device->forget("AJ");
 
     unsigned integralVolts = static_cast<unsigned>(truncatedVoltage);
 
@@ -1177,7 +665,7 @@ bool PPBADV3::SetLEDEnabled(bool enabled)
 bool PPBADV3::SetAutoDewEnabled(size_t port, bool enabled)
 {
     // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
-    return m_device->control({"ADW", unsigned(port)}, enabled);
+    return m_device->control({"ADW", port}, enabled);
 }
 
 //-----------------------------------------------------------------------------
@@ -1197,7 +685,7 @@ bool PPBADV3::CyclePower()
 //-----------------------------------------------------------------------------
 bool PPBADV3::SetUSBPort(size_t port, bool enabled)
 {
-    return m_device->control({"U", unsigned(port)}, enabled);
+    return m_device->control({"U", port}, enabled);
 }
 
 
@@ -1265,7 +753,7 @@ bool PPBADV3::SetFocuserBacklashEnabled(bool enabled)
 //-----------------------------------------------------------------------------
 bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states, char * names[], int n)
 {
-    if (dev && !strcmp(dev, getDeviceName()))
+    if (dev && std::string_view(dev) == getDeviceName())
     {
         // Reboot
         if (RebootSP.isNameMatch(name))
@@ -1302,7 +790,7 @@ bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states,
 //-----------------------------------------------------------------------------
 bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], char * names[], int n)
 {
-    if (dev && !strcmp(dev, getDeviceName()))
+    if (dev && std::string_view(dev) == getDeviceName())
     {
         // Auto Dew Aggressiveness (Global)
         if (AutoDewAggNP.isNameMatch(name))
@@ -1372,7 +860,7 @@ bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], 
 //-----------------------------------------------------------------------------
 bool PPBADV3::ISNewText(const char * dev, const char * name, char * texts[], char * names[], int n)
 {
-    if (dev && !strcmp(dev, getDeviceName()))
+    if (dev && std::string_view(dev) == getDeviceName())
     {
         // Power Interface (USB/Power labels)
         if (PI::processText(dev, name, texts, names, n))
@@ -1438,7 +926,7 @@ void PPBADV3::TimerHit()
 //-----------------------------------------------------------------------------
 bool PPBADV3::reboot()
 {
-    return m_device->send({"PF"});
+    return m_device->send("PF");
 }
 
 
