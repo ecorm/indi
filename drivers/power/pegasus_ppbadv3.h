@@ -83,8 +83,6 @@ class Decimal
 class Message
 {
     public:
-        static constexpr unsigned capacity() { return kCapacity; }
-
         Message();
 
         template <typename... Args>
@@ -104,9 +102,7 @@ class Message
 
         std::string_view view() const;
 
-        char * data();
-
-        void setSize(int n);
+        void assign(std::string_view sv);
 
         void clear();
 
@@ -117,29 +113,25 @@ class Message
         Message &operator<<(char c);
 
         template <typename T, std::enable_if_t<std::is_integral_v<T>, bool> = 0>
-        Message & operator<<(T number);
+        Message &operator<<(T number);
 
         Message &operator<<(Decimal number);
 
         Message &operator<<(std::string_view sv);
 
-        bool operator==(const char *str) const;
+        bool operator==(std::string_view sv) const;
 
-        bool operator!=(const char *str) const;
+        bool operator!=(std::string_view sv) const;
 
         bool operator==(const Message &rhs) const;
 
         bool operator!=(const Message &rhs) const;
 
     private:
-        // Device line limit is 79 characters.
-        static constexpr unsigned kCapacity = 79;
-        static constexpr unsigned kBufferSize = kCapacity + sizeof('\r') + sizeof('\n') + sizeof('\0');
         static constexpr char kDelimiter = ':';
-
-        std::array<char, kBufferSize> m_buffer = {0};
-        int m_size = 0;
+        std::string m_buffer;
         std::string m_opcode;
+        int m_status = TTY_OK;
 };
 
 
@@ -213,7 +205,11 @@ class Tty
         int read(Message &response);
 
     private:
+        static constexpr unsigned kLineLimit = 77;
+        static constexpr unsigned kCapacity = kLineLimit + sizeof('\r') + sizeof('\n');
+        static constexpr char kDelimiter = ':';
         static constexpr int kTimeout = 3;
+        std::string m_buffer;
         int m_fd{0};
 };
 

@@ -28,12 +28,13 @@
 
 #include <charconv>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
+#include <iomanip>
 #include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
+#include <sstream>
 #include <termios.h>
 #include <sys/ioctl.h>
 
@@ -138,162 +139,86 @@ template <typename... Args>
 Message::Message(Opcode opcode, Args &&...args)
     : m_opcode(std::move(opcode).code())
 {
-    if (m_opcode.size() <= capacity())
-    {
-        m_opcode.copy(m_buffer.data(), capacity());
-        m_size += m_opcode.size();
-
-        if constexpr (sizeof...(Args) != 0)
-        {
-            (*this << ... << args);
-        }
-    }
+    m_buffer = m_opcode;
+    if constexpr (sizeof...(Args) != 0)
+        (*this << ... << args);
 }
 
-const std::string &Message::opcode() const
-{
-    return m_opcode;
-}
+const std::string &Message::opcode() const { return m_opcode; }
 
-void Message::setOpcode(std::string code)
-{
-    m_opcode = std::move(code);
-}
+void Message::setOpcode(std::string code) { m_opcode = std::move(code); }
 
-bool Message::ok() const
-{
-    return m_size >= 0;
-}
+bool Message::ok() const { return m_status == TTY_OK; }
 
-int Message::status() const
-{
-    return m_size < 0 ? m_size : 0;
-}
+int Message::status() const { return m_status; }
 
-unsigned Message::size() const
-{
-    return m_size > 0 ? m_size : 0;
-}
+unsigned Message::size() const { return m_buffer.size(); }
 
-const char *Message::c_str() const
-{
-    return m_buffer.data();
-}
+const char *Message::c_str() const { return m_buffer.c_str(); }
 
-std::string_view Message::view() const
-{
-    return std::string_view(m_buffer.data(), m_size);
-}
+std::string_view Message::view() const { return m_buffer; }
 
-char *Message::data()
-{
-    return m_buffer.data();
-}
-
-void Message::setSize(int n)
-{
-    m_size = n;
-    m_buffer[m_size] = '\0';
-}
+void Message::assign(std::string_view sv) { m_buffer = sv; }
 
 void Message::clear()
 {
-    setSize(0);
+    m_buffer.clear();
+    m_status = TTY_OK;
 }
 
-void Message::fail(int ttyErrorCode)
-{
-    m_size = ttyErrorCode;
-}
+void Message::fail(int ttyErrorCode) { m_status = ttyErrorCode; }
 
-Message &Message::operator<<(bool flag)
-{
-    return *this << (flag ? '1' : 0);
-}
+Message &Message::operator<<(bool flag) { return *this << (flag ? '1' : 0); }
 
 Message &Message::operator<<(char c)
 {
-    if (size() + sizeof(kDelimiter) + sizeof(c) <= capacity())
-    {
-        m_buffer[m_size++] = kDelimiter;
-        m_buffer[m_size++] = c;
-    }
+    m_buffer += kDelimiter;
+    m_buffer += c;
     return *this;
 }
 
 template <typename T, std::enable_if_t<std::is_integral_v<T>, bool>>
 Message &Message::operator<<(T number)
 {
-    unsigned oldSize = m_size;
-
-    if (size() + 2 > capacity())
-        return *this;
-
-    char *pos = m_buffer.data() + m_size;
-    char *end = m_buffer.data() + capacity();
-    *pos++ = kDelimiter;
-
-    auto [ptr, ec] = std::to_chars(pos, end, number);
-    if (ec != std::errc{})
-    {
-        m_buffer[oldSize] = '\0';
-        m_size = oldSize;
-        return *this;
-    }
-
-    m_size += std::distance(pos, ptr);
-
+    m_buffer += kDelimiter;
+    m_buffer += std::to_string(number);
     return *this;
 }
 
 Message &Message::operator<<(Decimal number)
 {
-    if (size() + 2 > capacity())
-        return *this;
-
-    char *pos = m_buffer.data() + size();
-    *pos++ = kDelimiter;
-
-    int remaining = capacity() - size();
-    int result = std::snprintf(pos, remaining, "%.*f", number.precision(), number.value());
-
-    if (result < 0 || result >= remaining)
-        m_buffer.at(m_size) = '\0';
-    else
-        m_size += sizeof(kDelimiter) + result;
-
+    std::ostringstream oss;
+    oss << std::setprecision(number.precision()) << number.value();
+    m_buffer += kDelimiter;
+    m_buffer += oss.str();
     return *this;
 }
 
 Message &Message::operator<<(std::string_view sv)
 {
-    if (size() + sizeof(kDelimiter) + sv.size() <= capacity())
-    {
-        m_buffer[m_size++] = kDelimiter;
-        sv.copy(m_buffer.data() + m_size, sv.size());
-        m_size += sv.size();
-    }
+    m_buffer += kDelimiter;
+    m_buffer += sv;
     return *this;
 }
 
-bool Message::operator==(const char *str) const
+bool Message::operator==(std::string_view sv) const
 {
-    return strncmp(c_str(), str, m_size) == 0;
+    return m_buffer == sv;
 }
 
-bool Message::operator!=(const char *str) const
+bool Message::operator!=(std::string_view sv) const
 {
-    return strncmp(c_str(), str, m_size) != 0;
+    return m_buffer != sv;
 }
 
 bool Message::operator==(const Message &rhs) const
 {
-    return strncmp(c_str(), rhs.c_str(), m_size) == 0;
+    return m_buffer == rhs.m_buffer;
 }
 
 bool Message::operator!=(const Message &rhs) const
 {
-    return strncmp(c_str(), rhs.c_str(), m_size) != 0;
+    return m_buffer != rhs.m_buffer;
 }
 
 
@@ -449,7 +374,11 @@ Parser &Parser::operator>>(T &object)
 //==============================================================================================
 
 //----------------------------------------------------------------------------------------------
-Tty::Tty(int portFD) : m_fd(portFD) {}
+Tty::Tty(int portFD)
+    : m_fd(portFD)
+{
+    m_buffer.reserve(kCapacity);
+}
 
 //-----------------------------------------------------------------------------
 void Tty::drain()
@@ -464,39 +393,46 @@ void Tty::drain()
 //----------------------------------------------------------------------------------------------
 int Tty::write(const Message &command)
 {
+    // From the PPBADV3 Command Reference:
+    //
+    //   Serial: input lines are limited to 79 characters. Extra characters are dropped and
+    //   the first 79 are still executed.
+    //
+    // The message size is limited to 77 characters here to ensure that the device interprets
+    // the \r\n line ending instead of dropping it.
+    if (command.size() > kLineLimit)
+    {
+        errno = EMSGSIZE;
+        return TTY_ERRNO;
+    }
+
     int count = 0;
     tcflush(m_fd, TCIOFLUSH);
-
-    // Intrusively append the line ending directly to the message buffer.
-    auto &message = const_cast<Message &>(command);
-    char *end = message.data() + message.size();
-    char *pos = end;
-    *pos++ = '\r';
-    *pos++ = '\n';
-
-    int status = tty_write(m_fd, command.c_str(), command.size() + sizeof('\r') + sizeof('\n'), &count);
-
-    // Remove the temporary line ending
-    *end++ = '\0';
-    *end = '\0';
-
-    return status;
+    m_buffer = command.view();
+    m_buffer += "\r\n";
+    return tty_write(m_fd, m_buffer.data(), m_buffer.size(), &count);
 }
 
 //----------------------------------------------------------------------------------------------
 int Tty::read(Message &response)
 {
+    m_buffer.resize(kCapacity);
     int count = 0;
-    int status = tty_nread_section(m_fd, response.data(), response.capacity(), '\n', kTimeout, &count);
+    int status = tty_nread_section(m_fd, m_buffer.data(), m_buffer.size(), '\n', kTimeout, &count);
     tcflush(m_fd, TCIOFLUSH);
     if (status != TTY_OK)
+    {
+        m_buffer.clear();
         response.fail(status);
+        return status;
+    }
 
     // Strip carriage return
-    if (count > 0 && response.data()[count - 1] == '\r')
-        --count;
+    m_buffer.resize(count);
+    if (m_buffer.at(count - 1) == '\r')
+        m_buffer.resize(count - 1);
 
-    response.setSize(count);
+    response.assign(m_buffer);
     return status;
 }
 
@@ -776,15 +712,11 @@ bool PPBADV3::setFocuserHoldTorque(bool enabled)
 bool PPBADV3::setPowerOnBoot(ISState *states, int n)
 {
     // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
-    constexpr unsigned flagCount = 1 + POWER_PORT_COUNT + ADJUSTER_COUNT;
-    std::array<char, flagCount> mask = {1};
-    unsigned pos = 0;
-    mask.at(pos++) = '1';
-
+    std::string mask("1");
     for (int channel = 0; channel < n; ++channel)
-        mask.at(pos++) = states[channel] ? '1' : '0';
+        mask += (states[channel] ? '1' : '0');
 
-    return m_device->control("PS", std::string_view(mask.data(), mask.size()));
+    return m_device->control("PS", mask);
 }
 
 //-----------------------------------------------------------------------------
@@ -1557,18 +1489,11 @@ bool PPBADV3::initProperties()
     // Populate PI::USBPortLabelsTP with custom labels
     if (PI::USBPortLabelsTP.size() >= USB_COUNT)
     {
-        char label[16];
         for (int i = 0; i < USB_COUNT; ++i)
-        {
-            snprintf(label, sizeof(label), "USB Port %d", i + 1);
-            PI::USBPortLabelsTP[i].setLabel(label);
-        }
+            PI::USBPortLabelsTP[i].setLabel("USB Port " + std::to_string(i + 1));
     }
 
     addAuxControls();
-
-    char name[32];
-    char label[32];
 
     // Reboot
     RebootSP[0].fill("REBOOT", "Reboot Device", ISS_OFF);
@@ -1584,9 +1509,8 @@ bool PPBADV3::initProperties()
     // TODO: Initialize states with PS command result
     for (int i = 0; i < POWER_PORT_COUNT; ++i)
     {
-        snprintf(name, sizeof(name), "POWER_PORT_%d", i + 1);
-        snprintf(label, sizeof(label), "Power Port %d", i + 1);
-        PowerOnBootSP[i].fill(name, label, ISS_ON);
+        std::string port = std::to_string(i + 1);
+        PowerOnBootSP[i].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
     }
     PowerOnBootSP.fill(getDeviceName(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 
@@ -1597,9 +1521,8 @@ bool PPBADV3::initProperties()
     // Auto Dew Aggressiveness per Port
     for (int i = 0; i < DEW_HEATER_COUNT; ++i)
     {
-        snprintf(name, sizeof(name), "AUTO_DEW_AGG_%d", i + 1);
-        snprintf(label, sizeof(label), "Port %d (1-10)", i + 1);
-        AutoDewAggPerPortNP[i].fill(name, label, "%.f", 1, 10, 1, 5);
+        std::string port = std::to_string(i + 1);
+        AutoDewAggPerPortNP[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
     }
     AutoDewAggPerPortNP.fill(getDeviceName(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
