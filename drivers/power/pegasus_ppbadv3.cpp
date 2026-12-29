@@ -408,6 +408,7 @@ bool PPBADV3::Power::SetUSBPort(size_t port, bool enabled)
 
 void PPBADV3::Power::init(Context &ctx)
 {
+    m_deviceName = ctx.deviceName();
     initPowerInterface();
     initPowerOnBoot(ctx);
 }
@@ -428,21 +429,21 @@ void PPBADV3::Power::save(FILE *fp)
     PI::saveConfigItems(fp);
 }
 
-bool PPBADV3::Power::onSwitch(SwitchEvent &event)
+bool PPBADV3::Power::onSwitch(SwitchEvent &ev)
 {
-    if (processPowerOnBootSwitch(event))
+    if (processSwitchForPowerOnBoot(ev))
         return true;
-    return PI::processSwitch(event.deviceName, event.propertyName, event.states, event.names, event.count);
+    return PI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
 }
 
-bool PPBADV3::Power::onNumber(NumberEvent &event)
+bool PPBADV3::Power::onNumber(NumberEvent &ev)
 {
-    return PI::processNumber(event.deviceName, event.propertyName, event.values, event.names, event.count);
+    return PI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
 
-bool PPBADV3::Power::onText(TextEvent &event)
+bool PPBADV3::Power::onText(TextEvent &ev)
 {
-    return PI::processText(event.deviceName, event.propertyName, event.texts, event.names, event.count);
+    return PI::processText(ev.deviceName, ev.propertyName, ev.texts, ev.names, ev.count);
 }
 
 bool PPBADV3::Power::onTick(Context &)
@@ -502,25 +503,25 @@ void PPBADV3::Power::initPowerOnBoot(Context &ctx)
     m_powerOnBoot.fill(ctx.deviceName(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 }
 
-bool PPBADV3::Power::processPowerOnBootSwitch(SwitchEvent &event)
+bool PPBADV3::Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 {
     // TODO: Read states upon connection
 
-    if (!m_powerOnBoot.isNameMatch(event.propertyName))
+    if (!m_powerOnBoot.isNameMatch(ev.propertyName))
         return false;
 
     // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
     std::string mask("1");
-    for (int channel = 0; channel < event.count; ++channel)
-        mask += (event.states[channel] ? '1' : '0');
+    for (int channel = 0; channel < ev.count; ++channel)
+        mask += (ev.states[channel] ? '1' : '0');
 
-    bool ok = event.context.link().control("PS", mask);
+    bool ok = ev.context.link().control("PS", mask);
 
-    m_powerOnBoot.update(event.states, event.names, event.count);
+    m_powerOnBoot.update(ev.states, ev.names, ev.count);
     m_powerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
     m_powerOnBoot.apply();
 
-    event.context.saveConfig(m_powerOnBoot);
+    ev.context.saveConfig(m_powerOnBoot);
     return true;
 }
 
@@ -696,13 +697,13 @@ void PPBADV3::AutoDewSettings::save(FILE *fp)
     perPortAggressiveness.save(fp);
 }
 
-bool PPBADV3::AutoDewSettings::onNumber(NumberEvent &event)
+bool PPBADV3::AutoDewSettings::onNumber(NumberEvent &ev)
 {
     // Auto Dew Aggressiveness (Global)
-    if (globalAggressivenenss.isNameMatch(event.propertyName))
+    if (globalAggressivenenss.isNameMatch(ev.propertyName))
     {
-        unsigned aggressiveness = event.values[0];
-        if (event.context.link().control("DA", aggressiveness))
+        unsigned aggressiveness = ev.values[0];
+        if (ev.context.link().control("DA", aggressiveness))
         {
             globalAggressivenenss[0].setValue(aggressiveness);
             globalAggressivenenss.setState(IPS_OK);
@@ -717,25 +718,25 @@ bool PPBADV3::AutoDewSettings::onNumber(NumberEvent &event)
     }
 
     // Auto Dew Aggressiveness per Port
-    if (perPortAggressiveness.isNameMatch(event.propertyName))
+    if (perPortAggressiveness.isNameMatch(ev.propertyName))
     {
-        if (event.count < DEW_HEATER_COUNT)
+        if (ev.count < DEW_HEATER_COUNT)
             return true;
 
         bool ok = true;
         for (unsigned channel = 0; channel < DEW_HEATER_COUNT; ++channel)
         {
-            unsigned aggressiveness = event.values[channel];
-            event.values[channel] = aggressiveness;
-            ok = event.context.link().control({"DA", channel}, aggressiveness) &&ok;
+            unsigned aggressiveness = ev.values[channel];
+            ev.values[channel] = aggressiveness;
+            ok = ev.context.link().control({"DA", channel}, aggressiveness) &&ok;
         }
 
         if (ok)
-            perPortAggressiveness.update(event.values, event.names, event.count);
+            perPortAggressiveness.update(ev.values, ev.names, ev.count);
 
         perPortAggressiveness.setState(ok ? IPS_OK : IPS_ALERT);
         perPortAggressiveness.apply();
-        event.context.saveConfig(globalAggressivenenss);
+        ev.context.saveConfig(globalAggressivenenss);
         return true;
     }
 
@@ -743,43 +744,180 @@ bool PPBADV3::AutoDewSettings::onNumber(NumberEvent &event)
 }
 
 //------------------------------------------------------------------------------
-void PPBADV3::FocuserSettingsProp::init(Context &ctx)
+PPBADV3::Focuser::Focuser(DefaultDevice *defaultDevice, Link *link)
+    : INDI::FocuserInterface(defaultDevice),
+      m_link(link)
+{}
+
+IPState PPBADV3::Focuser::MoveAbsFocuser(uint32_t targetTicks)
 {
-    prop[kMaxSpeed].fill("SETTING_MAX_SPEED", "Max Speed", "%.f", 0, 1000, 100, 200);
-    prop[kMicrosteps].fill("SETTING_MICROSTEPPING", "Microstepping", "%.f", 1, 32, 1, 2);
-    prop[kCurrentLimit].fill("SETTING_CURRENT_LIMIT", "Current Limit (mA)", "%.f", 0, 3000, 100, 1000);
-    prop[kHoldTorque].fill("SETTING_HOLD_TORQUE", "Hold Torque (0/1)", "%.f", 0, 1, 1, 0);
-    prop.fill(ctx.deviceName(), "FOCUSER_SETTINGS", "Settings", FOCUS_TAB, IP_RW, 60, IPS_IDLE);
+    return m_link->control("SM", targetTicks) ? IPS_BUSY : IPS_ALERT;
 }
 
-bool PPBADV3::FocuserSettingsProp::onNumber(const char *name, double values[], char *names[], int n, Link &link)
+IPState PPBADV3::Focuser::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 {
-    if (!prop.isNameMatch(name))
-        return false;
+    // The device does not echo a leading positive sign in its response.
+    int32_t signedTicks = (dir == FOCUS_INWARD) ? -int32_t(ticks) : int32_t(ticks);
+    return m_link->control("SG", signedTicks) ? IPS_BUSY : IPS_ALERT;
+}
 
-    prop.update(values, names, n);
+bool PPBADV3::Focuser::AbortFocuser()
+{
+    Message response = m_link->request({"SH"});
+    return response == "SH:1";
+}
 
-    link.control("SS",    static_cast<unsigned>(prop[kMaxSpeed    ].getValue()));
-    link.control("MSTEP", static_cast<unsigned>(prop[kMicrosteps  ].getValue()));
-    link.control("MCUR",  static_cast<unsigned>(prop[kCurrentLimit].getValue()));
-    link.control("MHLD",  static_cast<bool    >(prop[kHoldTorque  ].getValue()));
+bool PPBADV3::Focuser::ReverseFocuser(bool enabled)
+{
+    return m_link->control("SR", enabled);
+}
 
-    prop.setState(IPS_OK);
-    prop.apply();
+bool PPBADV3::Focuser::SyncFocuser(uint32_t ticks)
+{
+    return m_link->control("SC", ticks);
+}
+
+bool PPBADV3::Focuser::SetFocuserBacklash(int32_t steps)
+{
+    // PPBADV3 doesn't have explicit backlash command in documentation
+    // TODO: Handle this in software
+    INDI_UNUSED(steps);
+    LOG_WARN("Focuser backlash is not supported");
     return true;
 }
 
-void PPBADV3::FocuserSettingsProp::save(FILE *fp) { prop.save(fp); }
+bool PPBADV3::Focuser::SetFocuserBacklashEnabled(bool enabled)
+{
+    // PPBADV3 doesn't have explicit backlash command in documentation
+    INDI_UNUSED(enabled);
+    LOG_WARN("Focuser backlash is not supported");
+    return true;
+}
+
+void PPBADV3::Focuser::init(Context &ctx)
+{
+    m_deviceName = ctx.deviceName();
+
+    m_settings[kMaxSpeed    ].fill("SETTING_MAX_SPEED",     "Max Speed (steps/s)", "%.f", 50,  2000,  50,  200);
+    m_settings[kMicrosteps  ].fill("SETTING_MICROSTEPPING", "Microstepping",       "%.f",  1,    32,   1,    2);
+    m_settings[kCurrentLimit].fill("SETTING_CURRENT_LIMIT", "Current Limit (mA)",  "%.f", 50,  1500,  50, 1000);
+    m_settings[kHoldTorque  ].fill("SETTING_HOLD_TORQUE",   "Hold Torque (0/1)",   "%.f",  0,     1,   1,    0);
+    m_settings.fill(getDeviceName(), "FOCUSER_SETTINGS", "Settings", FOCUS_TAB, IP_RW, 60, IPS_IDLE);
+
+    // Focuser Interface
+    FI::SetCapability(FOCUSER_CAN_ABS_MOVE | FOCUSER_CAN_REL_MOVE | FOCUSER_CAN_REVERSE  | FOCUSER_CAN_SYNC |
+                      FOCUSER_CAN_ABORT);
+    FI::initProperties(FOCUS_TAB);
+}
+
+void PPBADV3::Focuser::updateProperties(Context &ctx, bool connected)
+{
+    FI::updateProperties();
+
+    if (connected)
+        ctx.defineProperty(m_settings);
+    else
+        ctx.deleteProperty(m_settings);
+}
+
+bool PPBADV3::Focuser::onSwitch(SwitchEvent &ev)
+{
+    return FI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
+}
+
+bool PPBADV3::Focuser::onNumber(NumberEvent &ev)
+{
+    if (processNumberForSettings(ev))
+        return true;
+    return FI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
+}
+
+bool PPBADV3::Focuser::onTick(Context &)
+{
+    updateStepperStatus();
+    return true;
+}
+
+void PPBADV3::Focuser::save(FILE *fp)
+{
+    m_settings.save(fp);
+    FI::saveConfigItems(fp);
+}
+
+bool PPBADV3::Focuser::processNumberForSettings(NumberEvent &ev)
+{
+    if (!m_settings.isNameMatch(ev.propertyName))
+        return false;
+
+    m_settings.update(ev.values, ev.names, ev.count);
+
+    m_link->control("SS",    static_cast<unsigned>(m_settings[kMaxSpeed    ].getValue()));
+    m_link->control("MSTEP", static_cast<unsigned>(m_settings[kMicrosteps  ].getValue()));
+    m_link->control("MCUR",  static_cast<unsigned>(m_settings[kCurrentLimit].getValue()));
+    m_link->control("MHLD",  static_cast<bool    >(m_settings[kHoldTorque  ].getValue()));
+
+    m_settings.setState(IPS_OK);
+    m_settings.apply();
+    ev.context.saveConfig(m_settings);
+    return true;
+}
+
+void PPBADV3::Focuser::updateStepperStatus()
+{
+    struct StepperStatus
+    {
+        std::uint32_t position = 0;
+        bool isRunning = false;
+        bool isReversed = false;
+
+        constexpr const char *opcode() { return "SA"; }
+
+        void parse(Parser &in)
+        {
+            // Response: SA:<position>:<isRunning>:<dir>:<maxSpeed>:<microsteps>:<rmsCurrent_mA>:<ihold>
+            in >> position >> isRunning >> isReversed;
+        }
+    };
+
+    StepperStatus stepper;
+    if (auto outcome = m_link->poll(stepper); outcome.has_value())
+        return;
+
+    bool positionChanged = stepper.position != FocusAbsPosNP[0].getValue();
+    if (positionChanged)
+        FI::FocusAbsPosNP[0].setValue(stepper.position);
+
+    if (FocusAbsPosNP.getState() == IPS_BUSY && !stepper.isRunning)
+    {
+        FI::FocusAbsPosNP.setState(IPS_OK);
+        FI::FocusRelPosNP.setState(IPS_OK);
+        FI::FocusAbsPosNP.apply();
+        FI::FocusRelPosNP.apply();
+    }
+    else if (positionChanged)
+    {
+        FocusAbsPosNP.apply();
+    }
+
+    if (stepper.isReversed != FocusReverseSP[INDI_ENABLED].getState())
+    {
+        FI::FocusReverseSP[INDI_ENABLED].setState(stepper.isReversed ? ISS_ON : ISS_OFF);
+        FI::FocusReverseSP[INDI_DISABLED].setState(stepper.isReversed ? ISS_OFF : ISS_ON);
+        FI::FocusReverseSP.apply();
+    }
+}
+
 
 //==============================================================================
 // PPBADV3
 //==============================================================================
 
 //------------------------------------------------------------------------------
-PPBADV3::PPBADV3() : INDI::DefaultDevice(),
-    INDI::FocuserInterface(this),
+PPBADV3::PPBADV3() :
+    INDI::DefaultDevice(),
     INDI::WeatherInterface(this),
-    m_power(this, &m_link)
+    m_power(this, &m_link),
+    m_focuser(this, &m_link)
 {
     setVersion(driverVersionMajor, driverVersionMinor);
 }
@@ -814,54 +952,6 @@ bool PPBADV3::handshake()
 //////////////////////////////////////////////////////////////////////
 /// Updates
 //////////////////////////////////////////////////////////////////////
-
-//------------------------------------------------------------------------------
-bool PPBADV3::updateStepperStatus()
-{
-    struct StepperStatus
-    {
-        std::uint32_t position = 0;
-        bool isRunning = false;
-        bool isReversed = false;
-
-        constexpr const char *opcode() { return "SA"; }
-
-        void parse(Parser &in)
-        {
-            // Response: SA:<position>:<isRunning>:<dir>:<maxSpeed>:<microsteps>:<rmsCurrent_mA>:<ihold>
-            in >> position >> isRunning >> isReversed;
-        }
-    };
-
-    StepperStatus stepper;
-    if (auto outcome = m_link.poll(stepper); outcome.has_value())
-        return *outcome;
-
-    bool positionChanged = stepper.position != FocusAbsPosNP[0].getValue();
-    if (positionChanged)
-        FI::FocusAbsPosNP[0].setValue(stepper.position);
-
-    if (FocusAbsPosNP.getState() == IPS_BUSY && !stepper.isRunning)
-    {
-        FI::FocusAbsPosNP.setState(IPS_OK);
-        FI::FocusRelPosNP.setState(IPS_OK);
-        FI::FocusAbsPosNP.apply();
-        FI::FocusRelPosNP.apply();
-    }
-    else if (positionChanged)
-    {
-        FocusAbsPosNP.apply();
-    }
-
-    if (stepper.isReversed != FocusReverseSP[INDI_ENABLED].getState())
-    {
-        FI::FocusReverseSP[INDI_ENABLED].setState(stepper.isReversed ? ISS_ON : ISS_OFF);
-        FI::FocusReverseSP[INDI_DISABLED].setState(stepper.isReversed ? ISS_OFF : ISS_ON);
-        FI::FocusReverseSP.apply();
-    }
-
-    return true;
-}
 
 //------------------------------------------------------------------------------
 bool PPBADV3::updateEnvironmentReadings()
@@ -904,67 +994,6 @@ bool PPBADV3::updateEnvironmentReadings()
 }
 
 
-//////////////////////////////////////////////////////////////////////
-/// PowerInterface Implementation
-//////////////////////////////////////////////////////////////////////
-
-
-
-//////////////////////////////////////////////////////////////////////
-/// FocuserInterface Implementation
-//////////////////////////////////////////////////////////////////////
-
-//------------------------------------------------------------------------------
-IPState PPBADV3::MoveAbsFocuser(uint32_t targetTicks)
-{
-    return m_link.control("SM", targetTicks) ? IPS_BUSY : IPS_ALERT;
-}
-
-//------------------------------------------------------------------------------
-IPState PPBADV3::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
-{
-    // The device does not echo a leading positive sign in its response.
-    int32_t signedTicks = (dir == FOCUS_INWARD) ? -int32_t(ticks) : int32_t(ticks);
-    return m_link.control("SG", signedTicks) ? IPS_BUSY : IPS_ALERT;
-}
-
-//------------------------------------------------------------------------------
-bool PPBADV3::AbortFocuser()
-{
-    Message response = m_link.request({"SH"});
-    return response == "SH:1";
-}
-
-//------------------------------------------------------------------------------
-bool PPBADV3::ReverseFocuser(bool enabled)
-{
-    return m_link.control("SR", enabled);
-}
-
-//------------------------------------------------------------------------------
-bool PPBADV3::SyncFocuser(uint32_t ticks)
-{
-    return m_link.control("SC", ticks);
-}
-
-//------------------------------------------------------------------------------
-bool PPBADV3::SetFocuserBacklash(int32_t steps)
-{
-    // PPBADV3 doesn't have explicit backlash command in documentation
-    // TODO: Handle this in software
-    INDI_UNUSED(steps);
-    LOG_WARN("Focuser backlash is not supported");
-    return true;
-}
-
-//------------------------------------------------------------------------------
-bool PPBADV3::SetFocuserBacklashEnabled(bool enabled)
-{
-    // PPBADV3 doesn't have explicit backlash command in documentation
-    INDI_UNUSED(enabled);
-    LOG_WARN("Focuser backlash is not supported");
-    return true;
-}
 
 
 //////////////////////////////////////////////////////////////////////
@@ -984,8 +1013,7 @@ bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states,
         if (m_power.onSwitch(event))
             return true;
 
-        // Focuser Interface
-        if (FI::processSwitch(dev, name, states, names, n))
+        if (m_focuser.onSwitch(event))
             return true;
     }
 
@@ -1005,15 +1033,7 @@ bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], 
         if (m_autoDewSettings.onNumber(event))
             return true;
 
-        // Focuser Settings
-        if (m_focuserSettings.onNumber(name, values, names, n, m_link))
-        {
-            saveConfig(m_focuserSettings.prop);
-            return true;
-        }
-
-        // Focuser
-        if (FI::processNumber(dev, name, values, names, n))
+        if (m_focuser.onNumber(event))
             return true;
 
         // Weather
@@ -1047,12 +1067,11 @@ bool PPBADV3::ISNewText(const char * dev, const char * name, char * texts[], cha
 bool PPBADV3::saveConfigItems(FILE * fp)
 {
     INDI::DefaultDevice::saveConfigItems(fp);
-    FI::saveConfigItems(fp);
     WI::saveConfigItems(fp);
 
     m_power.save(fp);
     m_autoDewSettings.save(fp);
-    m_focuserSettings.save(fp);
+    m_focuser.save(fp);
 
     return true;
 }
@@ -1075,7 +1094,7 @@ void PPBADV3::TimerHit()
     if (m_power.onTick(context))
     {
         m_system.onTick(context);
-        updateStepperStatus();
+        m_focuser.onTick(context);
         updateEnvironmentReadings();
     }
 
@@ -1094,14 +1113,6 @@ bool PPBADV3::initProperties()
 
     setDriverInterface(AUX_INTERFACE | FOCUSER_INTERFACE | WEATHER_INTERFACE | POWER_INTERFACE);
 
-    // Focuser Interface
-    FI::SetCapability(FOCUSER_CAN_ABS_MOVE |
-                      FOCUSER_CAN_REL_MOVE |
-                      FOCUSER_CAN_REVERSE  |
-                      FOCUSER_CAN_SYNC     |
-                      FOCUSER_CAN_ABORT);
-
-    FI::initProperties(FOCUS_TAB);
 
     // Weather Interface
     WI::initProperties(ENVIRONMENT_TAB, ENVIRONMENT_TAB);
@@ -1116,7 +1127,7 @@ bool PPBADV3::initProperties()
     m_system.init(context);
     m_power.init(context);
     m_autoDewSettings.init(context);
-    m_focuserSettings.init(context);
+    m_focuser.init(context);
 
     // Serial Connection
     // TODO: Who deletes m_serialConnection?
@@ -1141,13 +1152,10 @@ bool PPBADV3::updateProperties()
     m_system.updateProperties(context, connected);
     m_power.updateProperties(context, connected);
     m_autoDewSettings.updateProperties(context, connected);
+    m_focuser.updateProperties(context, connected);
 
     if (isConnected())
     {
-        // Focuser
-        FI::updateProperties();
-        defineProperty(m_focuserSettings.prop);
-
         // Weather
         WI::updateProperties();
 
@@ -1155,10 +1163,6 @@ bool PPBADV3::updateProperties()
     }
     else
     {
-        // Focuser
-        FI::updateProperties();
-        deleteProperty(m_focuserSettings.prop);
-
         // Weather
         WI::updateProperties();
 

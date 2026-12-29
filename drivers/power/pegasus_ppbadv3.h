@@ -45,7 +45,6 @@ namespace PegasusAstro
 //------------------------------------------------------------------------------
 class PPBADV3 :
     public INDI::DefaultDevice,
-    public INDI::FocuserInterface,
     public INDI::WeatherInterface
 {
     public:
@@ -64,15 +63,6 @@ class PPBADV3 :
 
         // Event loop
         virtual void TimerHit() override;
-
-        // Focuser Overrides
-        virtual IPState MoveAbsFocuser(uint32_t targetTicks) override;
-        virtual IPState MoveRelFocuser(FocusDirection dir, uint32_t ticks) override;
-        virtual bool AbortFocuser() override;
-        virtual bool ReverseFocuser(bool enabled) override;
-        virtual bool SyncFocuser(uint32_t ticks) override;
-        virtual bool SetFocuserBacklash(int32_t steps) override;
-        virtual bool SetFocuserBacklashEnabled(bool enabled) override;
 
         // Weather Overrides
         virtual IPState updateWeather() override
@@ -144,7 +134,6 @@ class PPBADV3 :
         bool handshake();
 
         // Updates
-        bool updateStepperStatus();
         bool updateEnvironmentReadings();
 
         // Member variables
@@ -183,9 +172,8 @@ class PPBADV3 :
         class Power : public INDI::PowerInterface
         {
             public:
-                explicit Power(DefaultDevice *defaultDevice, Link *link);
+                Power(DefaultDevice *defaultDevice, Link *link);
 
-                // Power Interface Overrides
                 bool SetPowerPort(size_t port, bool enabled) override;
                 bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
                 bool SetVariablePort(size_t port, bool enabled, double voltage) override;
@@ -197,15 +185,15 @@ class PPBADV3 :
                 void init(Context &ctx);
                 void updateProperties(Context &ctx, bool connected);
                 void save(FILE *fp);
-                bool onSwitch(SwitchEvent& event);
-                bool onNumber(NumberEvent& event);
-                bool onText(TextEvent& event);
+                bool onSwitch(SwitchEvent& ev);
+                bool onNumber(NumberEvent& ev);
+                bool onText(TextEvent& ev);
                 bool onTick(Context &ctx);
 
             private:
                 void initPowerInterface();
                 void initPowerOnBoot(Context &ctx);
-                bool processPowerOnBootSwitch(SwitchEvent& event);
+                bool processSwitchForPowerOnBoot(SwitchEvent& ev);
                 bool setPowerEnabled(unsigned channel, bool on);
                 bool setAdjustableVoltage(unsigned channel, unsigned voltage);
                 bool setAdjustableEnabled(unsigned int channel, bool enabled);
@@ -222,13 +210,14 @@ class PPBADV3 :
         }
         m_power;
 
+        // TODO: Absorb into Power?
         class AutoDewSettings
         {
             public:
                 void init(Context &ctx);
                 void updateProperties(Context &ctx, bool connected);
                 void save(FILE *fp);
-                bool onNumber(NumberEvent& event);
+                bool onNumber(NumberEvent& ev);
 
             private:
                 INDI::PropertyNumber globalAggressivenenss{1};
@@ -236,15 +225,38 @@ class PPBADV3 :
         }
         m_autoDewSettings;
 
-        struct FocuserSettingsProp
+        class Focuser : public INDI::FocuserInterface
         {
-            enum : unsigned { kMaxSpeed, kMicrosteps, kCurrentLimit, kHoldTorque, kItemCount };
-            INDI::PropertyNumber prop{kItemCount};
+        public:
+            Focuser(DefaultDevice *defaultDevice, Link *link);
+
+            IPState MoveAbsFocuser(uint32_t targetTicks) override;
+            IPState MoveRelFocuser(FocusDirection dir, uint32_t ticks) override;
+            bool AbortFocuser() override;
+            bool ReverseFocuser(bool enabled) override;
+            bool SyncFocuser(uint32_t ticks) override;
+            bool SetFocuserBacklash(int32_t steps) override;
+            bool SetFocuserBacklashEnabled(bool enabled) override;
+
             void init(Context &ctx);
-            bool onNumber(const char *name, double values[], char * names[], int n, Link &link);
+            void updateProperties(Context &ctx, bool connected);
+            bool onSwitch(SwitchEvent& ev);
+            bool onNumber(NumberEvent& event);
+            bool onTick(Context &ctx);
             void save(FILE *fp);
+
+        private:
+            enum : unsigned { kMaxSpeed, kMicrosteps, kCurrentLimit, kHoldTorque, kItemCount };
+
+            bool processNumberForSettings(NumberEvent& ev);
+            void updateStepperStatus();
+            const char *getDeviceName() const { return m_deviceName.c_str(); }
+
+            INDI::PropertyNumber m_settings{kItemCount};
+            std::string m_deviceName;
+            Link *m_link = nullptr;
         }
-        m_focuserSettings;
+        m_focuser;
 
         friend class Context;
 };
