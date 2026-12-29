@@ -239,7 +239,7 @@ class Tty
 };
 
 //-----------------------------------------------------------------------------
-class Device
+class Link
 {
     public:
         void setDeviceName(std::string deviceName) { m_deviceName = std::move(deviceName); }

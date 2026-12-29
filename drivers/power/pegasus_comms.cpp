@@ -229,18 +229,18 @@ int Tty::read(Message &response)
 
 
 //==============================================================================
-// Device
+// Link
 //==============================================================================
 
 //------------------------------------------------------------------------------
-void Device::drain()
+void Link::drain()
 {
     if (m_tty)
         m_tty->drain();
 }
 
 //------------------------------------------------------------------------------
-bool Device::send(const Message &command)
+bool Link::send(const Message &command)
 {
     LOGF_DEBUG("CMD <%s>", command.c_str());
 
@@ -254,7 +254,7 @@ bool Device::send(const Message &command)
 }
 
 //------------------------------------------------------------------------------
-Message Device::request(const Message &command)
+Message Link::request(const Message &command)
 {
     LOGF_DEBUG("CMD <%s>", command.c_str());
 
@@ -297,7 +297,7 @@ Message Device::request(const Message &command)
 }
 
 //------------------------------------------------------------------------------
-bool Device::failTty(int ttyErrorCode)
+bool Link::failTty(int ttyErrorCode)
 {
     char reason[256];
     tty_error_msg(ttyErrorCode, reason, sizeof(reason));
@@ -306,14 +306,14 @@ bool Device::failTty(int ttyErrorCode)
 }
 
 //------------------------------------------------------------------------------
-bool Device::failErrno(int errnoCode)
+bool Link::failErrno(int errnoCode)
 {
     errno = errnoCode;
     return failTty(TTY_ERRNO);
 }
 
 //------------------------------------------------------------------------------
-bool Device::check(const Parser &p)
+bool Link::check(const Parser &p)
 {
     if (!p.ok())
     {

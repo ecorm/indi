@@ -90,7 +90,7 @@ class PPBADV3 :
                 void defineProperty(INDI::Property &p) { m_driver->defineProperty(p); }
                 void deleteProperty(INDI::Property &p) { m_driver->deleteProperty(p); }
                 void saveConfig(INDI::Property &p) { m_driver->saveConfig(p); }
-                Device& device() { return m_driver->m_device; }
+                Link& link() { return m_driver->m_link; }
                 const char *deviceName() const { return m_driver->getDeviceName(); }
 
             private:
@@ -149,7 +149,7 @@ class PPBADV3 :
 
         // Member variables
         std::optional<Tty> m_tty;
-        Device m_device;
+        Link m_link;
         Connection::Serial *m_serialConnection = nullptr;
         bool m_setupComplete = false;
 
@@ -183,7 +183,7 @@ class PPBADV3 :
         class Power : public INDI::PowerInterface
         {
             public:
-                explicit Power(DefaultDevice *defaultDevice, Device *device);
+                explicit Power(DefaultDevice *defaultDevice, Link *link);
 
                 // Power Interface Overrides
                 bool SetPowerPort(size_t port, bool enabled) override;
@@ -218,7 +218,7 @@ class PPBADV3 :
 
                 INDI::PropertySwitch m_powerOnBoot{POWER_PORT_COUNT + ADJUSTER_COUNT};
                 std::string m_deviceName;
-                Device *m_device = nullptr;
+                Link *m_link = nullptr;
         }
         m_power;
 
@@ -241,7 +241,7 @@ class PPBADV3 :
             enum : unsigned { kMaxSpeed, kMicrosteps, kCurrentLimit, kHoldTorque, kItemCount };
             INDI::PropertyNumber prop{kItemCount};
             void init(Context &ctx);
-            bool onNumber(const char *name, double values[], char * names[], int n, Device &device);
+            bool onNumber(const char *name, double values[], char * names[], int n, Link &link);
             void save(FILE *fp);
         }
         m_focuserSettings;
