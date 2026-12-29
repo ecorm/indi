@@ -94,6 +94,37 @@ class PPBADV3 :
         struct PowerStatus;
         struct AdjusterStatus;
 
+        class Context
+        {
+            public:
+                void defineProperty(INDI::Property &p) { m_driver->defineProperty(p); }
+                void deleteProperty(INDI::Property &p) { m_driver->deleteProperty(p); }
+                Device& device() { return m_driver->m_device.value(); }
+                const char *deviceName() const { return m_driver->getDeviceName(); }
+                const char *powerTab() { return m_driver->POWER_TAB; }
+                const char *dewTab() { return m_driver->DEW_TAB; }
+
+            private:
+                Context(PPBADV3* driver) : m_driver(driver) {}
+
+                PPBADV3* m_driver = nullptr;
+
+            friend class PPBADV3;
+        };
+
+        struct SwitchEvent
+        {
+            Context context;
+            const char * deviceName;
+            const char * propertyName;
+            ISState * states;
+            char ** names;
+            int count;
+        };
+
+        std::uint16_t driverVersionMajor = 1;
+        std::uint16_t driverVersionMinor = 0;
+
         // Port Counts
         static constexpr int POWER_PORT_COUNT = 4;
         static constexpr int ADJUSTER_COUNT = 1;
@@ -104,10 +135,8 @@ class PPBADV3 :
         bool handshake();
 
         // Updates
-        bool updateFirmwareVersion();
         bool updatePowerPortStatus();
         bool updateAdjusterStatus();
-        bool updatePowerConsumption();
         bool updateStepperStatus();
         bool updateUsbStatus();
         bool updatePowerReadings();
@@ -130,30 +159,35 @@ class PPBADV3 :
 
 
         //======================================================================
-        // Property Wrappers
+        // Virtual Devices
         //======================================================================
 
-        struct RebootProp
+        class System
         {
-            INDI::PropertySwitch prop{1};
-            void init(const char *deviceName);
-            bool onSwitch(const char *name, Device &device);
-        }
-        m_reboot;
+            public:
+                void init(Context &ctx);
+                void establishProperties(Context &ctx, bool connected);
+                void update(Context &ctx);
+                bool onSwitch(SwitchEvent& event);
 
-        struct ConsumptionProp
-        {
-            enum : unsigned { kAvgAmps, kAmpHours, kWattHours, kItemCount };
-            INDI::PropertyNumber prop{kItemCount};
-            void init(const char *deviceName);
-            void update(std::array<float, kItemCount> stats);
+            private:
+                enum : unsigned { kVersion, kUptime, kFirmwareItemCount };
+                enum : unsigned { kAvgAmps, kAmpHours, kWattHours, kConsumptionItemCount };
+
+                void updateFirmwareVersion(Context &ctx);
+                void updateConsumption(Context &ctx);
+
+                INDI::PropertyText m_firmware{kFirmwareItemCount};
+                INDI::PropertyText m_uptime{1};
+                INDI::PropertyNumber m_consumption{kConsumptionItemCount};
+                INDI::PropertySwitch m_reboot{1};
         }
-        m_consumption;
+        m_system;
 
         struct PowerOnBootProp
         {
             INDI::PropertySwitch prop{POWER_PORT_COUNT + ADJUSTER_COUNT};
-            void init(const char *deviceName, const char *tab);
+            void init(Context &ctx);
             bool onSwitch(const char *name, ISState * states, char * names[], int n, Device &device);
             void save(FILE *fp);
         }
@@ -163,7 +197,7 @@ class PPBADV3 :
         {
             INDI::PropertyNumber global{1};
             INDI::PropertyNumber perPort{DEW_HEATER_COUNT};
-            void init(const char *deviceName, const char *tab);
+            void init(Context &ctx);
             bool onNumber(const char *name, double values[], char * names[], int n, Device &device);
             void save(FILE *fp);
         }
@@ -173,21 +207,13 @@ class PPBADV3 :
         {
             enum : unsigned { kMaxSpeed, kMicrosteps, kCurrentLimit, kHoldTorque, kItemCount };
             INDI::PropertyNumber prop{kItemCount};
-            void init(const char *deviceName);
+            void init(Context &ctx);
             bool onNumber(const char *name, double values[], char * names[], int n, Device &device);
             void save(FILE *fp);
         }
         m_focuserSettings;
 
-        struct FirmwareProp
-        {
-            enum : unsigned { kVersion, kUptime, kItemCount };
-            INDI::PropertyText prop{kItemCount};
-            void init(const char *deviceName);
-            void setVersion(const std::string& version);
-            void updateUptime(const std::string& uptime);
-        }
-        m_firmware;
+        friend class Context;
 };
 
 } // namespace PegasusAstro

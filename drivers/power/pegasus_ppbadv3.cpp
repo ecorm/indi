@@ -29,7 +29,6 @@
 #include <cmath>
 #include <memory>
 #include <string>
-#include <utility>
 
 #include <termios.h>
 #include <sys/ioctl.h>
@@ -141,12 +140,12 @@ bool updateNumbers(P &prop, const Range &values, IPState status = IPS_OK)
 
 //------------------------------------------------------------------------------
 template <typename P, typename T>
-bool updateText(P &prop, T &&text, unsigned index = 0, IPState status = IPS_OK)
+bool updateText(P &prop, const T &text, unsigned index = 0, IPState status = IPS_OK)
 {
     bool changed = false;
     if (prop[index].getText() != text)
     {
-        prop[index].setText(std::forward<T>(text));
+        prop[index].setText(text);
         changed = true;
     }
     if (changed)
@@ -227,39 +226,100 @@ struct PPBADV3::AdjusterStatus
 //==============================================================================
 
 //------------------------------------------------------------------------------
-void PPBADV3::RebootProp::init(const char *deviceName)
+void PPBADV3::System::init(Context &ctx)
 {
-    prop[0].fill("REBOOT", "Reboot Device", ISS_OFF);
-    prop.fill(deviceName, "REBOOT_DEVICE", "Device", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
+    m_firmware[kVersion].fill("VERSION", "Version", "NA");
+    m_firmware[kUptime].fill("UPTIME", "Uptime (s)", "NA");
+    m_firmware.fill(ctx.deviceName(), "FIRMWARE_INFO", FIRMWARE_TAB, FIRMWARE_TAB, IP_RO, 60, IPS_IDLE);
+
+    m_reboot[0].fill("REBOOT", "Reboot Device", ISS_OFF);
+    m_reboot.fill(ctx.deviceName(), "REBOOT_DEVICE", "Device", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
+
+    m_consumption[kAvgAmps  ].fill("CONSUMPTION_AVG_AMPS",   "Avg. Amps",  "%4.2f", 0, 999, 100, 0);
+    m_consumption[kAmpHours ].fill("CONSUMPTION_AMP_HOURS",  "Amp Hours",  "%4.2f", 0, 999, 100, 0);
+    m_consumption[kWattHours].fill("CONSUMPTION_WATT_HOURS", "Watt Hours", "%4.2f", 0, 999, 100, 0);
+    m_consumption.fill(ctx.deviceName(), "POWER_CONSUMPTION", "Consumption", MAIN_CONTROL_TAB, IP_RO, 60, IPS_IDLE);
 }
 
-bool PPBADV3::RebootProp::onSwitch(const char *name, Device &device)
+void PPBADV3::System::establishProperties(Context &ctx, bool connected)
 {
-    if (!prop.isNameMatch(name))
+    if (connected)
+    {
+        ctx.defineProperty(m_reboot);
+        updateFirmwareVersion(ctx);
+    }
+    else
+    {
+        ctx.deleteProperty(m_reboot);
+    }
+}
+
+void PPBADV3::System::update(Context &ctx)
+{
+    updateConsumption(ctx);
+}
+
+void PPBADV3::System::updateFirmwareVersion(Context &ctx)
+{
+    // Response: PV:<version>
+    struct Firmware
+    {
+        std::string version;
+        constexpr const char* opcode() { return "PV"; }
+        void parse(Parser &in) { in >> version; }
+    };
+
+    Firmware info;
+    if (auto outcome = ctx.device().query(info); outcome.has_value())
+        return;
+
+    auto getDeviceName = [&ctx]() { return ctx.deviceName(); };
+    LOGF_INFO("Detected firmware %s", info.version.c_str());
+
+    m_firmware[kVersion].setText(info.version);
+    m_firmware.apply();
+}
+
+void PPBADV3::System::updateConsumption(Context &ctx)
+{
+    struct PowerConsumption
+    {
+        std::array<float, kConsumptionItemCount> stats = {0};
+        std::string uptime;
+
+        constexpr const char *opcode() { return "PC"; }
+
+        void parse(Parser &in)
+        {
+            // Response: PC:<avgAmps>:<ampHours>:<wattHours>:<uptimeSeconds>
+            in >> stats >> uptime;
+        }
+    };
+
+    PowerConsumption info;
+    if (auto outcome = ctx.device().poll(info); outcome.has_value())
+        return;
+
+    updateNumbers(m_consumption, info.stats);
+    updateText(m_firmware, info.uptime, kUptime);
+}
+
+bool PPBADV3::System::onSwitch(SwitchEvent &event)
+{
+    if (!m_reboot.isNameMatch(event.propertyName))
         return false;
 
-    bool ok = device.send("PF");
-    prop.setState(ok ? IPS_OK : IPS_ALERT);
-    prop.apply();
+    auto getDeviceName = [&event]() { return event.deviceName; };
+    LOG_INFO("Rebooting device...");
+
+    bool ok = event.context.device().send("PF");
+    m_reboot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_reboot.apply();
     return true;
 }
 
 //------------------------------------------------------------------------------
-void PPBADV3::ConsumptionProp::init(const char *deviceName)
-{
-    prop[kAvgAmps  ].fill("CONSUMPTION_AVG_AMPS",   "Avg. Amps",  "%4.2f", 0, 999, 100, 0);
-    prop[kAmpHours ].fill("CONSUMPTION_AMP_HOURS",  "Amp Hours",  "%4.2f", 0, 999, 100, 0);
-    prop[kWattHours].fill("CONSUMPTION_WATT_HOURS", "Watt Hours", "%4.2f", 0, 999, 100, 0);
-    prop.fill(deviceName, "POWER_CONSUMPTION", "Consumption", MAIN_CONTROL_TAB, IP_RO, 60, IPS_IDLE);
-}
-
-void PPBADV3::ConsumptionProp::update(std::array<float, kItemCount> stats)
-{
-    updateNumbers(prop, stats);
-}
-
-//------------------------------------------------------------------------------
-void PPBADV3::PowerOnBootProp::init(const char *deviceName, const char *tab)
+void PPBADV3::PowerOnBootProp::init(Context &ctx)
 {
     // TODO: Initialize states with PS command result
     int pobChannel = 0;
@@ -274,7 +334,7 @@ void PPBADV3::PowerOnBootProp::init(const char *deviceName, const char *tab)
                               "Adjustable Voltage Port " + std::to_string(i), ISS_ON);
         ++pobChannel;
     }
-    prop.fill(deviceName, "POWER_ON_BOOT", "Power On Boot", tab, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+    prop.fill(ctx.deviceName(), "POWER_ON_BOOT", "Power On Boot", ctx.powerTab(), IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 }
 
 bool PPBADV3::PowerOnBootProp::onSwitch(const char *name, ISState *states, char *names[], int n, Device &device)
@@ -300,11 +360,11 @@ bool PPBADV3::PowerOnBootProp::onSwitch(const char *name, ISState *states, char 
 void PPBADV3::PowerOnBootProp::save(FILE *fp) { prop.save(fp); }
 
 //------------------------------------------------------------------------------
-void PPBADV3::AutoDewAggressivenessProp::init(const char *deviceName, const char *tab)
+void PPBADV3::AutoDewAggressivenessProp::init(Context &ctx)
 {
     // Global
     global[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
-    global.fill(deviceName, "AUTO_DEW_AGG", "Auto Dew Agg", "Dew", IP_RW, 60, IPS_IDLE);
+    global.fill(ctx.deviceName(), "AUTO_DEW_AGG", "Auto Dew Agg", "Dew", IP_RW, 60, IPS_IDLE);
 
     // Per port
     for (int i = 0; i < DEW_HEATER_COUNT; ++i)
@@ -312,7 +372,7 @@ void PPBADV3::AutoDewAggressivenessProp::init(const char *deviceName, const char
         std::string port = std::to_string(i + 1);
         perPort[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
     }
-    perPort.fill(deviceName, "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", tab, IP_RW, 60, IPS_IDLE);
+    perPort.fill(ctx.deviceName(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", ctx.dewTab(), IP_RW, 60, IPS_IDLE);
 }
 
 //------------------------------------------------------------------------------
@@ -362,13 +422,13 @@ void PPBADV3::AutoDewAggressivenessProp::save(FILE *fp)
 }
 
 //------------------------------------------------------------------------------
-void PPBADV3::FocuserSettingsProp::init(const char *deviceName)
+void PPBADV3::FocuserSettingsProp::init(Context &ctx)
 {
     prop[kMaxSpeed].fill("SETTING_MAX_SPEED", "Max Speed", "%.f", 0, 1000, 100, 200);
     prop[kMicrosteps].fill("SETTING_MICROSTEPPING", "Microstepping", "%.f", 1, 32, 1, 2);
     prop[kCurrentLimit].fill("SETTING_CURRENT_LIMIT", "Current Limit (mA)", "%.f", 0, 3000, 100, 1000);
     prop[kHoldTorque].fill("SETTING_HOLD_TORQUE", "Hold Torque (0/1)", "%.f", 0, 1, 1, 0);
-    prop.fill(deviceName, "FOCUSER_SETTINGS", "Settings", FOCUS_TAB, IP_RW, 60, IPS_IDLE);
+    prop.fill(ctx.deviceName(), "FOCUSER_SETTINGS", "Settings", FOCUS_TAB, IP_RW, 60, IPS_IDLE);
 }
 
 bool PPBADV3::FocuserSettingsProp::onNumber(const char *name, double values[], char *names[], int n, Device &device)
@@ -390,25 +450,6 @@ bool PPBADV3::FocuserSettingsProp::onNumber(const char *name, double values[], c
 
 void PPBADV3::FocuserSettingsProp::save(FILE *fp) { prop.save(fp); }
 
-//------------------------------------------------------------------------------
-void PPBADV3::FirmwareProp::init(const char *deviceName)
-{
-    prop[kVersion].fill("VERSION", "Version", "NA");
-    prop[kUptime].fill("UPTIME", "Uptime (s)", "NA");
-    prop.fill(deviceName, "FIRMWARE_INFO", FIRMWARE_TAB, FIRMWARE_TAB, IP_RO, 60, IPS_IDLE);
-}
-
-void PPBADV3::FirmwareProp::setVersion(const std::string &version)
-{
-    prop[kVersion].setText(version);
-    prop.apply();
-}
-
-void PPBADV3::FirmwareProp::updateUptime(const std::string &uptime)
-{
-    updateText(prop, uptime, kUptime);
-}
-
 //==============================================================================
 // PPBADV3
 //==============================================================================
@@ -419,7 +460,7 @@ PPBADV3::PPBADV3() : INDI::DefaultDevice(),
     INDI::WeatherInterface(this),
     INDI::PowerInterface(this)
 {
-    setVersion(1, 0);
+    setVersion(driverVersionMajor, driverVersionMinor);
 }
 
 //------------------------------------------------------------------------------
@@ -529,26 +570,6 @@ bool PPBADV3::doCyclePower()
 //////////////////////////////////////////////////////////////////////
 
 //------------------------------------------------------------------------------
-bool PPBADV3::updateFirmwareVersion()
-{
-    // Response: PV:<version>
-    struct Firmware
-    {
-        std::string version;
-        constexpr const char* opcode() { return "PV"; }
-        void parse(Parser &in) { in >> version; }
-    };
-
-    Firmware firmware;
-    if (auto outcome = m_device->query(firmware); outcome.has_value())
-        return *outcome;
-
-    LOGF_INFO("Detected firmware %s", firmware.version.c_str());
-    m_firmware.setVersion(firmware.version);
-    return true;
-}
-
-//------------------------------------------------------------------------------
 bool PPBADV3::updatePowerPortStatus()
 {
     PowerStatus power;
@@ -569,32 +590,6 @@ bool PPBADV3::updateAdjusterStatus()
         return *outcome;
 
     updateNumbers(PI::VariableChannelVoltsNP, adjuster.voltage);
-    return true;
-}
-
-//------------------------------------------------------------------------------
-bool PPBADV3::updatePowerConsumption()
-{
-    struct PowerConsumption
-    {
-        std::array<float, ConsumptionProp::kItemCount> stats = {0};
-        std::string uptime;
-
-        constexpr const char *opcode() { return "PC"; }
-
-        void parse(Parser &in)
-        {
-            // Response: PC:<avgAmps>:<ampHours>:<wattHours>:<uptimeSeconds>
-            in >> stats >> uptime;
-        }
-    };
-
-    PowerConsumption consumption;
-    if (auto outcome = m_device->poll(consumption); outcome.has_value())
-        return *outcome;
-
-    m_consumption.update(consumption.stats);
-    m_firmware.updateUptime(consumption.uptime);
     return true;
 }
 
@@ -900,8 +895,10 @@ bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states,
 {
     if (dev && std::string_view(dev) == getDeviceName())
     {
+        SwitchEvent event{{this}, getDeviceName(), name, states, names, n};
+
         // Reboot
-        if (m_reboot.onSwitch(name, *m_device))
+        if (m_system.onSwitch(event))
         {
             LOG_INFO("Rebooting device...");
             return true;
@@ -1009,8 +1006,9 @@ void PPBADV3::TimerHit()
 
     if (updatePowerPortStatus())
     {
+        Context context(this);
+        m_system.update(context);
         updateAdjusterStatus();
-        updatePowerConsumption();
         updateStepperStatus();
         updateUsbStatus();
         updatePowerReadings();
@@ -1074,17 +1072,15 @@ bool PPBADV3::initProperties()
 
     addAuxControls();
 
-    const char* deviceName = getDeviceName();
-    m_reboot.init(deviceName);
-    m_consumption.init(deviceName);
-    m_powerOnBoot.init(deviceName, PI::POWER_TAB);
-    m_autoDewAggressiveness.init(deviceName, PI::DEW_TAB);
-    m_focuserSettings.init(deviceName);
-    m_firmware.init(deviceName);
+    Context context(this);
+    m_system.init(context);
+    m_powerOnBoot.init(context);
+    m_autoDewAggressiveness.init(context);
+    m_focuserSettings.init(context);
 
     // Serial Connection
     // TODO: Who deletes m_serialConnection?
-    m_device.emplace(deviceName);
+    m_device.emplace(getDeviceName());
     m_serialConnection = new Connection::Serial(this);
     m_serialConnection->registerHandshake([&]()
     {
@@ -1100,15 +1096,12 @@ bool PPBADV3::updateProperties()
 {
     INDI::DefaultDevice::updateProperties();
 
+    Context context(this);
+    bool connected = isConnected();
+    m_system.establishProperties(context, connected);
+
     if (isConnected())
     {
-        // Setup Parameters
-        updateFirmwareVersion();
-
-        // Main Control
-        defineProperty(m_consumption.prop);
-        defineProperty(m_reboot.prop);
-
         // Power
         defineProperty(m_powerOnBoot.prop);
 
@@ -1126,17 +1119,10 @@ bool PPBADV3::updateProperties()
         // Power Interface
         PI::updateProperties();
 
-        // Firmware
-        defineProperty(m_firmware.prop);
-
         m_setupComplete = true;
     }
     else
     {
-        // Main Control
-        deleteProperty(m_consumption.prop);
-        deleteProperty(m_reboot.prop);
-
         // Power
         deleteProperty(m_powerOnBoot.prop);
 
@@ -1153,9 +1139,6 @@ bool PPBADV3::updateProperties()
 
         // Power Interface
         PI::updateProperties();
-
-        // Firmware
-        deleteProperty(m_firmware.prop);
 
         m_setupComplete = false;
     }
