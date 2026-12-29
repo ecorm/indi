@@ -242,7 +242,7 @@ class Tty
 class Device
 {
     public:
-        explicit Device(const char *deviceName) : m_deviceName(deviceName) {}
+        void setDeviceName(std::string deviceName) { m_deviceName = std::move(deviceName); }
 
         void connect(Tty *tty) { m_tty = tty; }
 
@@ -316,13 +316,13 @@ class Device
         void forget(const std::string& opcode) { m_responseCache.erase(opcode); }
 
     private:
-        const char *getDeviceName();
+        const char *getDeviceName() { return m_deviceName.c_str(); }
         bool failTty(int ttyErrorCode);
         bool failErrno(int errnoCode);
         bool check(const Parser &fields);
 
         std::map<std::string, Message> m_responseCache;
-        const char *m_deviceName{nullptr};
+        std::string m_deviceName;
         Tty *m_tty{nullptr};
 };
 

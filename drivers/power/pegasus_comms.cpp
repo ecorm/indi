@@ -297,12 +297,6 @@ Message Device::request(const Message &command)
 }
 
 //------------------------------------------------------------------------------
-const char *Device::getDeviceName()
-{
-    return m_deviceName;
-}
-
-//------------------------------------------------------------------------------
 bool Device::failTty(int ttyErrorCode)
 {
     char reason[256];

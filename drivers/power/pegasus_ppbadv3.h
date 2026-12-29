@@ -46,8 +46,7 @@ namespace PegasusAstro
 class PPBADV3 :
     public INDI::DefaultDevice,
     public INDI::FocuserInterface,
-    public INDI::WeatherInterface,
-    public INDI::PowerInterface
+    public INDI::WeatherInterface
 {
     public:
         PPBADV3();
@@ -81,15 +80,6 @@ class PPBADV3 :
             return IPS_OK;
         }
 
-        // Power Interface Overrides
-        virtual bool SetPowerPort(size_t port, bool enabled) override;
-        virtual bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
-        virtual bool SetVariablePort(size_t port, bool enabled, double voltage) override;
-        virtual bool SetLEDEnabled(bool enabled) override;
-        virtual bool SetAutoDewEnabled(size_t port, bool enabled) override;
-        virtual bool CyclePower() override;
-        virtual bool SetUSBPort(size_t port, bool enabled) override;
-
     private:
         struct PowerStatus;
         struct AdjusterStatus;
@@ -99,10 +89,9 @@ class PPBADV3 :
             public:
                 void defineProperty(INDI::Property &p) { m_driver->defineProperty(p); }
                 void deleteProperty(INDI::Property &p) { m_driver->deleteProperty(p); }
-                Device& device() { return m_driver->m_device.value(); }
+                void saveConfig(INDI::Property &p) { m_driver->saveConfig(p); }
+                Device& device() { return m_driver->m_device; }
                 const char *deviceName() const { return m_driver->getDeviceName(); }
-                const char *powerTab() { return m_driver->POWER_TAB; }
-                const char *dewTab() { return m_driver->DEW_TAB; }
 
             private:
                 Context(PPBADV3* driver) : m_driver(driver) {}
@@ -115,11 +104,31 @@ class PPBADV3 :
         struct SwitchEvent
         {
             Context context;
-            const char * deviceName;
-            const char * propertyName;
-            ISState * states;
-            char ** names;
-            int count;
+            const char * deviceName = nullptr;
+            const char * propertyName = nullptr;
+            ISState * states = nullptr;
+            char ** names = nullptr;
+            int count = 0;
+        };
+
+        struct NumberEvent
+        {
+            Context context;
+            const char * deviceName = nullptr;
+            const char * propertyName = nullptr;
+            double * values = nullptr;
+            char ** names = nullptr;
+            int count = 0;
+        };
+
+        struct TextEvent
+        {
+            Context context;
+            const char * deviceName = nullptr;
+            const char * propertyName = nullptr;
+            char ** texts = nullptr;
+            char ** names = nullptr;
+            int count = 0;
         };
 
         std::uint16_t driverVersionMajor = 1;
@@ -135,40 +144,27 @@ class PPBADV3 :
         bool handshake();
 
         // Updates
-        bool updatePowerPortStatus();
-        bool updateAdjusterStatus();
         bool updateStepperStatus();
-        bool updateUsbStatus();
-        bool updatePowerReadings();
         bool updateEnvironmentReadings();
-
-        // Power
-        bool setPowerEnabled(unsigned channel, bool on);
-        bool getPowerOnBoot();
-        bool doCyclePower();
-
-        // Adjustable Output
-        bool setAdjustableVoltage(unsigned channel, unsigned voltage);
-        bool setAdjustableEnabled(unsigned channel, bool enabled);
 
         // Member variables
         std::optional<Tty> m_tty;
-        std::optional<Device> m_device;
+        Device m_device;
         Connection::Serial *m_serialConnection = nullptr;
         bool m_setupComplete = false;
 
 
         //======================================================================
-        // Virtual Devices
+        // Nested Devices
         //======================================================================
 
         class System
         {
             public:
                 void init(Context &ctx);
-                void establishProperties(Context &ctx, bool connected);
-                void update(Context &ctx);
+                void updateProperties(Context &ctx, bool connected);
                 bool onSwitch(SwitchEvent& event);
+                void onTick(Context &ctx);
 
             private:
                 enum : unsigned { kVersion, kUptime, kFirmwareItemCount };
@@ -184,24 +180,61 @@ class PPBADV3 :
         }
         m_system;
 
-        struct PowerOnBootProp
+        class Power : public INDI::PowerInterface
         {
-            INDI::PropertySwitch prop{POWER_PORT_COUNT + ADJUSTER_COUNT};
-            void init(Context &ctx);
-            bool onSwitch(const char *name, ISState * states, char * names[], int n, Device &device);
-            void save(FILE *fp);
-        }
-        m_powerOnBoot;
+            public:
+                explicit Power(DefaultDevice *defaultDevice, Device *device);
 
-        struct AutoDewAggressivenessProp
-        {
-            INDI::PropertyNumber global{1};
-            INDI::PropertyNumber perPort{DEW_HEATER_COUNT};
-            void init(Context &ctx);
-            bool onNumber(const char *name, double values[], char * names[], int n, Device &device);
-            void save(FILE *fp);
+                // Power Interface Overrides
+                bool SetPowerPort(size_t port, bool enabled) override;
+                bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
+                bool SetVariablePort(size_t port, bool enabled, double voltage) override;
+                bool SetLEDEnabled(bool enabled) override;
+                bool SetAutoDewEnabled(size_t port, bool enabled) override;
+                bool CyclePower() override;
+                bool SetUSBPort(size_t port, bool enabled) override;
+
+                void init(Context &ctx);
+                void updateProperties(Context &ctx, bool connected);
+                void save(FILE *fp);
+                bool onSwitch(SwitchEvent& event);
+                bool onNumber(NumberEvent& event);
+                bool onText(TextEvent& event);
+                bool onTick(Context &ctx);
+
+            private:
+                void initPowerInterface();
+                void initPowerOnBoot(Context &ctx);
+                bool processPowerOnBootSwitch(SwitchEvent& event);
+                bool setPowerEnabled(unsigned channel, bool on);
+                bool setAdjustableVoltage(unsigned channel, unsigned voltage);
+                bool setAdjustableEnabled(unsigned int channel, bool enabled);
+                bool doCyclePower();
+                bool updatePowerPortStatus();
+                void updateAdjusterStatus();
+                void updatePowerReadings();
+                void updateUsbStatus();
+                const char *getDeviceName() const { return m_deviceName.c_str(); }
+
+                INDI::PropertySwitch m_powerOnBoot{POWER_PORT_COUNT + ADJUSTER_COUNT};
+                std::string m_deviceName;
+                Device *m_device = nullptr;
         }
-        m_autoDewAggressiveness;
+        m_power;
+
+        class AutoDewSettings
+        {
+            public:
+                void init(Context &ctx);
+                void updateProperties(Context &ctx, bool connected);
+                void save(FILE *fp);
+                bool onNumber(NumberEvent& event);
+
+            private:
+                INDI::PropertyNumber globalAggressivenenss{1};
+                INDI::PropertyNumber perPortAggressiveness{DEW_HEATER_COUNT};
+        }
+        m_autoDewSettings;
 
         struct FocuserSettingsProp
         {
