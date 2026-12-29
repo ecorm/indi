@@ -193,7 +193,9 @@ class PPBADV3 :
             private:
                 void initPowerInterface();
                 void initPowerOnBoot(Context &ctx);
+                void initAutoDewSettings(Context &ctx);
                 bool processSwitchForPowerOnBoot(SwitchEvent& ev);
+                bool processNumberForAutoDew(NumberEvent& ev);
                 bool setPowerEnabled(unsigned channel, bool on);
                 bool setAdjustableVoltage(unsigned channel, unsigned voltage);
                 bool setAdjustableEnabled(unsigned int channel, bool enabled);
@@ -205,25 +207,12 @@ class PPBADV3 :
                 const char *getDeviceName() const { return m_deviceName.c_str(); }
 
                 INDI::PropertySwitch m_powerOnBoot{POWER_PORT_COUNT + ADJUSTER_COUNT};
+                INDI::PropertyNumber globalAutoDewAggr{1};
+                INDI::PropertyNumber perPortAutoDewAggr{DEW_HEATER_COUNT};
                 std::string m_deviceName;
                 Link *m_link = nullptr;
         }
         m_power;
-
-        // TODO: Absorb into Power?
-        class AutoDewSettings
-        {
-            public:
-                void init(Context &ctx);
-                void updateProperties(Context &ctx, bool connected);
-                void save(FILE *fp);
-                bool onNumber(NumberEvent& ev);
-
-            private:
-                INDI::PropertyNumber globalAggressivenenss{1};
-                INDI::PropertyNumber perPortAggressiveness{DEW_HEATER_COUNT};
-        }
-        m_autoDewSettings;
 
         class Focuser : public INDI::FocuserInterface
         {

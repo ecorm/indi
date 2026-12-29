@@ -411,14 +411,23 @@ void PPBADV3::Power::init(Context &ctx)
     m_deviceName = ctx.deviceName();
     initPowerInterface();
     initPowerOnBoot(ctx);
+    initAutoDewSettings(ctx);
 }
 
 void PPBADV3::Power::updateProperties(Context &ctx, bool connected)
 {
     if (connected)
+    {
         ctx.defineProperty(m_powerOnBoot);
+        ctx.defineProperty(globalAutoDewAggr);
+        ctx.defineProperty(perPortAutoDewAggr);
+    }
     else
+    {
         ctx.deleteProperty(m_powerOnBoot);
+        ctx.deleteProperty(globalAutoDewAggr);
+        ctx.deleteProperty(perPortAutoDewAggr);
+    }
 
     PI::updateProperties();
 }
@@ -426,6 +435,8 @@ void PPBADV3::Power::updateProperties(Context &ctx, bool connected)
 void PPBADV3::Power::save(FILE *fp)
 {
     m_powerOnBoot.save(fp);
+    globalAutoDewAggr.save(fp);
+    perPortAutoDewAggr.save(fp);
     PI::saveConfigItems(fp);
 }
 
@@ -438,6 +449,8 @@ bool PPBADV3::Power::onSwitch(SwitchEvent &ev)
 
 bool PPBADV3::Power::onNumber(NumberEvent &ev)
 {
+    if (processNumberForAutoDew(ev))
+        return true;
     return PI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
 
@@ -503,6 +516,22 @@ void PPBADV3::Power::initPowerOnBoot(Context &ctx)
     m_powerOnBoot.fill(ctx.deviceName(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 }
 
+void PPBADV3::Power::initAutoDewSettings(Context &ctx)
+{
+    // Global
+    globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
+    globalAutoDewAggr.fill(ctx.deviceName(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+
+    // Per port
+    for (int i = 0; i < DEW_HEATER_COUNT; ++i)
+    {
+        std::string port = std::to_string(i + 1);
+        perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
+    }
+    // TODO (TODEW!) : Use tab name constant
+    perPortAutoDewAggr.fill(ctx.deviceName(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+}
+
 bool PPBADV3::Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 {
     // TODO: Read states upon connection
@@ -523,6 +552,52 @@ bool PPBADV3::Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 
     ev.context.saveConfig(m_powerOnBoot);
     return true;
+}
+
+bool PPBADV3::Power::processNumberForAutoDew(NumberEvent &ev)
+{
+    // Auto Dew Aggressiveness (Global)
+    if (globalAutoDewAggr.isNameMatch(ev.propertyName))
+    {
+        unsigned aggressiveness = ev.values[0];
+        if (ev.context.link().control("DA", aggressiveness))
+        {
+            globalAutoDewAggr[0].setValue(aggressiveness);
+            globalAutoDewAggr.setState(IPS_OK);
+        }
+        else
+        {
+            globalAutoDewAggr.setState(IPS_ALERT);
+        }
+        globalAutoDewAggr.apply();
+        // TODO: Save config?
+        return true;
+    }
+
+    // Auto Dew Aggressiveness per Port
+    if (perPortAutoDewAggr.isNameMatch(ev.propertyName))
+    {
+        if (ev.count < DEW_HEATER_COUNT)
+            return true;
+
+        bool ok = true;
+        for (unsigned channel = 0; channel < DEW_HEATER_COUNT; ++channel)
+        {
+            unsigned aggressiveness = ev.values[channel];
+            ev.values[channel] = aggressiveness;
+            ok = ev.context.link().control({"DA", channel}, aggressiveness) &&ok;
+        }
+
+        if (ok)
+            perPortAutoDewAggr.update(ev.values, ev.names, ev.count);
+
+        perPortAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
+        perPortAutoDewAggr.apply();
+        ev.context.saveConfig(globalAutoDewAggr);
+        return true;
+    }
+
+    return false;
 }
 
 bool PPBADV3::Power::setPowerEnabled(unsigned int channel, bool on)
@@ -658,89 +733,6 @@ void PPBADV3::Power::updateUsbStatus()
 
     updateSwitches(PI::USBPortSP, info.on);
     return;
-}
-
-//------------------------------------------------------------------------------
-void PPBADV3::AutoDewSettings::init(Context &ctx)
-{
-    // Global
-    globalAggressivenenss[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
-    globalAggressivenenss.fill(ctx.deviceName(), "AUTO_DEW_AGG", "Auto Dew Agg", "Dew", IP_RW, 60, IPS_IDLE);
-
-    // Per port
-    for (int i = 0; i < DEW_HEATER_COUNT; ++i)
-    {
-        std::string port = std::to_string(i + 1);
-        perPortAggressiveness[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
-    }
-    // TODO (TODEW!) : Use tab name constant
-    perPortAggressiveness.fill(ctx.deviceName(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", "Dew", IP_RW, 60, IPS_IDLE);
-}
-
-void PPBADV3::AutoDewSettings::updateProperties(Context &ctx, bool connected)
-{
-    if (connected)
-    {
-        ctx.defineProperty(globalAggressivenenss);
-        ctx.defineProperty(perPortAggressiveness);
-    }
-    else
-    {
-        ctx.deleteProperty(globalAggressivenenss);
-        ctx.deleteProperty(perPortAggressiveness);
-    }
-}
-
-void PPBADV3::AutoDewSettings::save(FILE *fp)
-{
-    globalAggressivenenss.save(fp);
-    perPortAggressiveness.save(fp);
-}
-
-bool PPBADV3::AutoDewSettings::onNumber(NumberEvent &ev)
-{
-    // Auto Dew Aggressiveness (Global)
-    if (globalAggressivenenss.isNameMatch(ev.propertyName))
-    {
-        unsigned aggressiveness = ev.values[0];
-        if (ev.context.link().control("DA", aggressiveness))
-        {
-            globalAggressivenenss[0].setValue(aggressiveness);
-            globalAggressivenenss.setState(IPS_OK);
-        }
-        else
-        {
-            globalAggressivenenss.setState(IPS_ALERT);
-        }
-        globalAggressivenenss.apply();
-        // TODO: Save config?
-        return true;
-    }
-
-    // Auto Dew Aggressiveness per Port
-    if (perPortAggressiveness.isNameMatch(ev.propertyName))
-    {
-        if (ev.count < DEW_HEATER_COUNT)
-            return true;
-
-        bool ok = true;
-        for (unsigned channel = 0; channel < DEW_HEATER_COUNT; ++channel)
-        {
-            unsigned aggressiveness = ev.values[channel];
-            ev.values[channel] = aggressiveness;
-            ok = ev.context.link().control({"DA", channel}, aggressiveness) &&ok;
-        }
-
-        if (ok)
-            perPortAggressiveness.update(ev.values, ev.names, ev.count);
-
-        perPortAggressiveness.setState(ok ? IPS_OK : IPS_ALERT);
-        perPortAggressiveness.apply();
-        ev.context.saveConfig(globalAggressivenenss);
-        return true;
-    }
-
-    return false;
 }
 
 //------------------------------------------------------------------------------
@@ -1030,9 +1022,6 @@ bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], 
         if (m_power.onNumber(event))
             return true;
 
-        if (m_autoDewSettings.onNumber(event))
-            return true;
-
         if (m_focuser.onNumber(event))
             return true;
 
@@ -1070,7 +1059,6 @@ bool PPBADV3::saveConfigItems(FILE * fp)
     WI::saveConfigItems(fp);
 
     m_power.save(fp);
-    m_autoDewSettings.save(fp);
     m_focuser.save(fp);
 
     return true;
@@ -1126,7 +1114,6 @@ bool PPBADV3::initProperties()
     Context context(this);
     m_system.init(context);
     m_power.init(context);
-    m_autoDewSettings.init(context);
     m_focuser.init(context);
 
     // Serial Connection
@@ -1151,7 +1138,6 @@ bool PPBADV3::updateProperties()
 
     m_system.updateProperties(context, connected);
     m_power.updateProperties(context, connected);
-    m_autoDewSettings.updateProperties(context, connected);
     m_focuser.updateProperties(context, connected);
 
     if (isConnected())
