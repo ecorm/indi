@@ -42,6 +42,225 @@ class Serial;
 namespace PegasusAstro
 {
 
+class IDeviceContextProvider
+{
+    public:
+        virtual void defineProperty(INDI::Property &) = 0;
+        virtual void deleteProperty(INDI::Property &) = 0;
+        virtual void saveConfig(INDI::Property &) = 0;
+        virtual const char *getName() const = 0;
+};
+
+class DeviceContext
+{
+    public:
+        DeviceContext(INDI::DefaultDevice *base, IDeviceContextProvider &provider, Link& link)
+            : m_base(base),
+              m_provider(&provider),
+              m_link(&link)
+        {}
+
+        void defineProperty(INDI::Property &p) { return m_provider->defineProperty(p); }
+
+        void deleteProperty(INDI::Property &p) { return m_provider->deleteProperty(p); }
+
+        void saveConfig(INDI::Property &p)  { return m_provider->saveConfig(p); }
+
+        const char *name() const { return m_provider->getName(); }
+
+        INDI::DefaultDevice * base() { return m_base; }
+
+        Link& link()  { return *m_link; }
+
+        template <typename... Args>
+        bool control(const char* opcode, Args&&... args)
+        {
+            return m_link->control(opcode, std::forward<Args>(args)...);
+        }
+
+        template <typename... Args>
+        bool control(Opcode opcode, Args&&... args)
+        {
+            return m_link->control(std::move(opcode), std::forward<Args>(args)...);
+        }
+
+        template <typename T>
+        std::optional<bool> query(T &status) { return m_link->query(status); }
+
+        template <typename T>
+        std::optional<bool> poll(T &status) { return m_link->query(status); }
+
+    private:
+        INDI::DefaultDevice *m_base = nullptr;
+        IDeviceContextProvider *m_provider = nullptr;
+        Link* m_link = nullptr;
+};
+
+struct SwitchEvent
+{
+    const char * deviceName = nullptr;
+    const char * propertyName = nullptr;
+    ISState * states = nullptr;
+    char ** names = nullptr;
+    int count = 0;
+};
+
+struct NumberEvent
+{
+    const char * deviceName = nullptr;
+    const char * propertyName = nullptr;
+    double * values = nullptr;
+    char ** names = nullptr;
+    int count = 0;
+};
+
+struct TextEvent
+{
+    const char * deviceName = nullptr;
+    const char * propertyName = nullptr;
+    char ** texts = nullptr;
+    char ** names = nullptr;
+    int count = 0;
+};
+
+
+//======================================================================
+// Components
+//======================================================================
+
+//------------------------------------------------------------------------------
+class Power : public INDI::PowerInterface
+{
+    public:
+        explicit Power(DeviceContext device);
+
+        bool SetPowerPort(size_t port, bool enabled) override;
+        bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
+        bool SetVariablePort(size_t port, bool enabled, double voltage) override;
+        bool SetLEDEnabled(bool enabled) override;
+        bool SetAutoDewEnabled(size_t port, bool enabled) override;
+        bool CyclePower() override;
+        bool SetUSBPort(size_t port, bool enabled) override;
+
+        void init();
+        void updateProperties(bool connected);
+        void save(FILE *fp);
+        bool onSwitch(SwitchEvent& ev);
+        bool onNumber(NumberEvent& ev);
+        bool onText(TextEvent& ev);
+        bool onTick();
+
+    private:
+        struct PowerStatus;
+        struct AdjusterStatus;
+
+        void initPowerInterface();
+        void initPowerOnBoot();
+        void initAutoDewSettings();
+        bool processSwitchForPowerOnBoot(SwitchEvent& ev);
+        bool processNumberForAutoDew(NumberEvent& ev);
+        bool setPowerEnabled(unsigned channel, bool on);
+        bool setAdjustableVoltage(unsigned channel, unsigned voltage);
+        bool setAdjustableEnabled(unsigned int channel, bool enabled);
+        bool doCyclePower();
+        bool updatePowerPortStatus();
+        void updateAdjusterStatus();
+        void updatePowerReadings();
+        void updateUsbStatus();
+        const char *getDeviceName() const { return m_device.name(); }
+
+        static constexpr int kPowerPortCount = 4;
+        static constexpr int kAdjusterCount = 1;
+        static constexpr int kDewHeaterCount = 2;
+        static constexpr int kUsbPortCount = 6;
+
+        INDI::PropertySwitch m_powerOnBoot{kPowerPortCount + kAdjusterCount};
+        INDI::PropertyNumber globalAutoDewAggr{1};
+        INDI::PropertyNumber perPortAutoDewAggr{kDewHeaterCount};
+        DeviceContext m_device;
+};
+
+//------------------------------------------------------------------------------
+class Focuser : public INDI::FocuserInterface
+{
+    public:
+        explicit Focuser(DeviceContext device);
+
+        IPState MoveAbsFocuser(uint32_t targetTicks) override;
+        IPState MoveRelFocuser(FocusDirection dir, uint32_t ticks) override;
+        bool AbortFocuser() override;
+        bool ReverseFocuser(bool enabled) override;
+        bool SyncFocuser(uint32_t ticks) override;
+        bool SetFocuserBacklash(int32_t steps) override;
+        bool SetFocuserBacklashEnabled(bool enabled) override;
+
+        void init();
+        void updateProperties(bool connected);
+        bool onSwitch(SwitchEvent& ev);
+        bool onNumber(NumberEvent& ev);
+        bool onTick();
+        void save(FILE *fp);
+
+    private:
+        enum : unsigned { kMaxSpeed, kMicrosteps, kCurrentLimit, kHoldTorque, kItemCount };
+
+        bool processNumberForSettings(NumberEvent& ev);
+        void updateStepperStatus();
+        const char *getDeviceName() const { return m_device.name(); }
+
+        INDI::PropertyNumber m_settings{kItemCount};
+        DeviceContext m_device;
+};
+
+//------------------------------------------------------------------------------
+class Weather : public INDI::WeatherInterface
+{
+    public:
+        Weather(DeviceContext device);
+
+        IPState updateWeather() override { return IPS_OK; }
+
+        void init();
+        void updateProperties(bool connected);
+        bool onNumber(NumberEvent& ev);
+        bool onTick();
+        void save(FILE *fp);
+
+    private:
+        DeviceContext m_device;
+};
+
+//------------------------------------------------------------------------------
+class System
+{
+    public:
+        System(DeviceContext device);
+
+        void init();
+        void updateProperties(bool connected);
+        bool onSwitch(SwitchEvent& event);
+        void onTick();
+
+    private:
+        enum : unsigned { kVersion, kUptime, kFirmwareItemCount };
+        enum : unsigned { kAvgAmps, kAmpHours, kWattHours, kConsumptionItemCount };
+
+        void updateFirmwareVersion();
+        void updateConsumption();
+        const char *getDeviceName() const { return m_device.name(); }
+
+        INDI::PropertyText m_firmware{kFirmwareItemCount};
+        INDI::PropertyText m_uptime{1};
+        INDI::PropertyNumber m_consumption{kConsumptionItemCount};
+        INDI::PropertySwitch m_reboot{1};
+        DeviceContext m_device;
+};
+
+
+//======================================================================
+// Composite Driver
+//======================================================================
+
 //------------------------------------------------------------------------------
 class PPBADV3 : public INDI::DefaultDevice
 {
@@ -63,193 +282,34 @@ class PPBADV3 : public INDI::DefaultDevice
         virtual void TimerHit() override;
 
     private:
-        struct PowerStatus;
-        struct AdjusterStatus;
-
-        class Context
+        class ContextProvider : public IDeviceContextProvider
         {
-            public:
-                void defineProperty(INDI::Property &p) { m_driver->defineProperty(p); }
-                void deleteProperty(INDI::Property &p) { m_driver->deleteProperty(p); }
-                void saveConfig(INDI::Property &p) { m_driver->saveConfig(p); }
-                Link& link() { return m_driver->m_link; }
-                const char *deviceName() const { return m_driver->getDeviceName(); }
-
             private:
-                Context(PPBADV3* driver) : m_driver(driver) {}
+                void defineProperty(INDI::Property &p) override { m_device->defineProperty(p); }
+                void deleteProperty(INDI::Property &p) override { m_device->deleteProperty(p); }
+                void saveConfig(INDI::Property &p) override { m_device->saveConfig(p); }
+                const char *getName() const override { return m_device->getDeviceName(); }
 
-                PPBADV3* m_driver = nullptr;
-
-            friend class PPBADV3;
+                PPBADV3* m_device = nullptr;
         };
 
-        struct SwitchEvent
-        {
-            Context context;
-            const char * deviceName = nullptr;
-            const char * propertyName = nullptr;
-            ISState * states = nullptr;
-            char ** names = nullptr;
-            int count = 0;
-        };
-
-        struct NumberEvent
-        {
-            Context context;
-            const char * deviceName = nullptr;
-            const char * propertyName = nullptr;
-            double * values = nullptr;
-            char ** names = nullptr;
-            int count = 0;
-        };
-
-        struct TextEvent
-        {
-            Context context;
-            const char * deviceName = nullptr;
-            const char * propertyName = nullptr;
-            char ** texts = nullptr;
-            char ** names = nullptr;
-            int count = 0;
-        };
+        bool handshake();
 
         static constexpr std::uint16_t kDriverVersionMajor = 1;
         static constexpr std::uint16_t kDriverVersionMinor = 0;
 
-        // Port Counts
-        static constexpr int POWER_PORT_COUNT = 4;
-        static constexpr int ADJUSTER_COUNT = 1;
-        static constexpr int DEW_HEATER_COUNT = 2;
-        static constexpr int USB_COUNT = 6;
+        Power m_power;
+        Focuser m_focuser;
+        Weather m_weather;
+        System m_system;
 
-        // Device Communications
-        bool handshake();
-
-        // Member variables
+        ContextProvider m_contextProvider;
         std::optional<Tty> m_tty;
         Link m_link;
         Connection::Serial *m_serialConnection = nullptr;
         bool m_setupComplete = false;
 
-
-        //======================================================================
-        // Components
-        //======================================================================
-
-        class Power : public INDI::PowerInterface
-        {
-            public:
-                Power(DefaultDevice *defaultDevice, Link *link);
-
-                bool SetPowerPort(size_t port, bool enabled) override;
-                bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
-                bool SetVariablePort(size_t port, bool enabled, double voltage) override;
-                bool SetLEDEnabled(bool enabled) override;
-                bool SetAutoDewEnabled(size_t port, bool enabled) override;
-                bool CyclePower() override;
-                bool SetUSBPort(size_t port, bool enabled) override;
-
-                void init(Context &ctx);
-                void updateProperties(Context &ctx, bool connected);
-                void save(FILE *fp);
-                bool onSwitch(SwitchEvent& ev);
-                bool onNumber(NumberEvent& ev);
-                bool onText(TextEvent& ev);
-                bool onTick(Context &ctx);
-
-            private:
-                void initPowerInterface();
-                void initPowerOnBoot(Context &ctx);
-                void initAutoDewSettings(Context &ctx);
-                bool processSwitchForPowerOnBoot(SwitchEvent& ev);
-                bool processNumberForAutoDew(NumberEvent& ev);
-                bool setPowerEnabled(unsigned channel, bool on);
-                bool setAdjustableVoltage(unsigned channel, unsigned voltage);
-                bool setAdjustableEnabled(unsigned int channel, bool enabled);
-                bool doCyclePower();
-                bool updatePowerPortStatus();
-                void updateAdjusterStatus();
-                void updatePowerReadings();
-                void updateUsbStatus();
-                const char *getDeviceName() const { return m_deviceName.c_str(); }
-
-                INDI::PropertySwitch m_powerOnBoot{POWER_PORT_COUNT + ADJUSTER_COUNT};
-                INDI::PropertyNumber globalAutoDewAggr{1};
-                INDI::PropertyNumber perPortAutoDewAggr{DEW_HEATER_COUNT};
-                std::string m_deviceName;
-                Link *m_link = nullptr;
-        }
-        m_power;
-
-        class Focuser : public INDI::FocuserInterface
-        {
-        public:
-            Focuser(DefaultDevice *defaultDevice, Link *link);
-
-            IPState MoveAbsFocuser(uint32_t targetTicks) override;
-            IPState MoveRelFocuser(FocusDirection dir, uint32_t ticks) override;
-            bool AbortFocuser() override;
-            bool ReverseFocuser(bool enabled) override;
-            bool SyncFocuser(uint32_t ticks) override;
-            bool SetFocuserBacklash(int32_t steps) override;
-            bool SetFocuserBacklashEnabled(bool enabled) override;
-
-            void init(Context &ctx);
-            void updateProperties(Context &ctx, bool connected);
-            bool onSwitch(SwitchEvent& ev);
-            bool onNumber(NumberEvent& ev);
-            bool onTick(Context &ctx);
-            void save(FILE *fp);
-
-        private:
-            enum : unsigned { kMaxSpeed, kMicrosteps, kCurrentLimit, kHoldTorque, kItemCount };
-
-            bool processNumberForSettings(NumberEvent& ev);
-            void updateStepperStatus();
-            const char *getDeviceName() const { return m_deviceName.c_str(); }
-
-            INDI::PropertyNumber m_settings{kItemCount};
-            std::string m_deviceName;
-            Link *m_link = nullptr;
-        }
-        m_focuser;
-
-        class Weather : public INDI::WeatherInterface
-        {
-        public:
-            Weather(DefaultDevice *defaultDevice);
-            IPState updateWeather() override { return IPS_OK; }
-            void init(Context &ctx);
-            void updateProperties(Context &ctx, bool connected);
-            bool onNumber(NumberEvent& ev);
-            bool onTick(Context &ctx);
-            void save(FILE *fp);
-        }
-        m_weather;
-
-        class System
-        {
-            public:
-                void init(Context &ctx);
-                void updateProperties(Context &ctx, bool connected);
-                bool onSwitch(SwitchEvent& event);
-                void onTick(Context &ctx);
-
-            private:
-                enum : unsigned { kVersion, kUptime, kFirmwareItemCount };
-                enum : unsigned { kAvgAmps, kAmpHours, kWattHours, kConsumptionItemCount };
-
-                void updateFirmwareVersion(Context &ctx);
-                void updateConsumption(Context &ctx);
-
-                INDI::PropertyText m_firmware{kFirmwareItemCount};
-                INDI::PropertyText m_uptime{1};
-                INDI::PropertyNumber m_consumption{kConsumptionItemCount};
-                INDI::PropertySwitch m_reboot{1};
-        }
-        m_system;
-
-        friend class Context;
+        friend class ContextProvider;
 };
 
 } // namespace PegasusAstro

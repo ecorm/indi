@@ -23,7 +23,6 @@
 *******************************************************************************/
 
 #include "pegasus_ppbadv3.h"
-#include "connectionplugins/connectionserial.h"
 
 #include <array>
 #include <cmath>
@@ -32,6 +31,8 @@
 
 #include <termios.h>
 #include <sys/ioctl.h>
+
+#include "connectionplugins/connectionserial.h"
 
 namespace PegasusAstro
 {
@@ -183,15 +184,15 @@ bool updateTexts(P &prop, const Range &texts, IPState status = IPS_OK)
 
 
 //==============================================================================
-// Query Structs
+// Power Query Structs
 //==============================================================================
 
 //------------------------------------------------------------------------------
-struct PPBADV3::PowerStatus
+struct Power::PowerStatus
 {
-    std::array<bool, POWER_PORT_COUNT> portOn = {false};
-    std::array<bool, ADJUSTER_COUNT> adjustableOn = {false};
-    std::array<unsigned, DEW_HEATER_COUNT> dewLevel = {0};
+    std::array<bool, kPowerPortCount> portOn = {false};
+    std::array<bool, kAdjusterCount> adjustableOn = {false};
+    std::array<unsigned, kDewHeaterCount> dewLevel = {0};
 
     constexpr const char *opcode() { return "PA"; }
 
@@ -205,142 +206,44 @@ struct PPBADV3::PowerStatus
 };
 
 //------------------------------------------------------------------------------
-struct PPBADV3::AdjusterStatus
+struct Power::AdjusterStatus
 {
-    std::array<unsigned, ADJUSTER_COUNT> voltage = {0};
-    std::array<bool, ADJUSTER_COUNT> on = {false};
+    std::array<unsigned, kAdjusterCount> voltage = {0};
+    std::array<bool, kAdjusterCount> on = {false};
 
     constexpr const char *opcode() { return "AJ"; }
 
     void parse(Parser &in)
     {
         // Response: AJ:<boostVolts>:<boostOnOff>
-        for (unsigned channel = 0; channel < ADJUSTER_COUNT; ++channel)
+        for (unsigned channel = 0; channel < kAdjusterCount; ++channel)
             in >> voltage.at(channel) >> on.at(channel);
     }
 };
 
 
 //==============================================================================
-// Property Wrappers
+// Power
 //==============================================================================
 
 //------------------------------------------------------------------------------
-void PPBADV3::System::init(Context &ctx)
-{
-    m_firmware[kVersion].fill("VERSION", "Version", "NA");
-    m_firmware[kUptime].fill("UPTIME", "Uptime (s)", "NA");
-    m_firmware.fill(ctx.deviceName(), "FIRMWARE_INFO", FIRMWARE_TAB, FIRMWARE_TAB, IP_RO, 60, IPS_IDLE);
-
-    m_reboot[0].fill("REBOOT", "Reboot Device", ISS_OFF);
-    m_reboot.fill(ctx.deviceName(), "REBOOT_DEVICE", "Device", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
-
-    m_consumption[kAvgAmps  ].fill("CONSUMPTION_AVG_AMPS",   "Avg. Amps",  "%4.2f", 0, 999, 100, 0);
-    m_consumption[kAmpHours ].fill("CONSUMPTION_AMP_HOURS",  "Amp Hours",  "%4.2f", 0, 999, 100, 0);
-    m_consumption[kWattHours].fill("CONSUMPTION_WATT_HOURS", "Watt Hours", "%4.2f", 0, 999, 100, 0);
-    m_consumption.fill(ctx.deviceName(), "POWER_CONSUMPTION", "Consumption", MAIN_CONTROL_TAB, IP_RO, 60, IPS_IDLE);
-}
-
-void PPBADV3::System::updateProperties(Context &ctx, bool connected)
-{
-    if (connected)
-    {
-        ctx.defineProperty(m_firmware);
-        ctx.defineProperty(m_consumption);
-        ctx.defineProperty(m_reboot);
-
-        updateFirmwareVersion(ctx);
-    }
-    else
-    {
-        ctx.deleteProperty(m_firmware);
-        ctx.deleteProperty(m_consumption);
-        ctx.deleteProperty(m_reboot);
-    }
-}
-
-bool PPBADV3::System::onSwitch(SwitchEvent &event)
-{
-    if (!m_reboot.isNameMatch(event.propertyName))
-        return false;
-
-    auto getDeviceName = [&event]() { return event.deviceName; };
-    LOG_INFO("Rebooting device...");
-
-    bool ok = event.context.link().send("PF");
-    m_reboot.setState(ok ? IPS_OK : IPS_ALERT);
-    m_reboot.apply();
-    return true;
-}
-
-void PPBADV3::System::onTick(Context &ctx)
-{
-    updateConsumption(ctx);
-}
-
-void PPBADV3::System::updateFirmwareVersion(Context &ctx)
-{
-    // Response: PV:<version>
-    struct Firmware
-    {
-        std::string version;
-        constexpr const char* opcode() { return "PV"; }
-        void parse(Parser &in) { in >> version; }
-    };
-
-    Firmware info;
-    if (auto outcome = ctx.link().query(info); outcome.has_value())
-        return;
-
-    auto getDeviceName = [&ctx]() { return ctx.deviceName(); };
-    LOGF_INFO("Detected firmware %s", info.version.c_str());
-
-    m_firmware[kVersion].setText(info.version);
-    m_firmware.apply();
-}
-
-void PPBADV3::System::updateConsumption(Context &ctx)
-{
-    struct PowerConsumption
-    {
-        std::array<float, kConsumptionItemCount> stats = {0};
-        std::string uptime;
-
-        constexpr const char *opcode() { return "PC"; }
-
-        void parse(Parser &in)
-        {
-            // Response: PC:<avgAmps>:<ampHours>:<wattHours>:<uptimeSeconds>
-            in >> stats >> uptime;
-        }
-    };
-
-    PowerConsumption info;
-    if (auto outcome = ctx.link().poll(info); outcome.has_value())
-        return;
-
-    updateNumbers(m_consumption, info.stats);
-    updateText(m_firmware, info.uptime, kUptime);
-}
-
-//------------------------------------------------------------------------------
-PPBADV3::Power::Power(DefaultDevice *defaultDevice, Link *link)
-    : INDI::PowerInterface(defaultDevice),
-      m_link(link)
+Power::Power(DeviceContext device)
+    : INDI::PowerInterface(device.base()),
+      m_device(device)
 {}
 
-bool PPBADV3::Power::SetPowerPort(size_t port, bool enabled)
+bool Power::SetPowerPort(size_t port, bool enabled)
 {
     return setPowerEnabled(port, enabled);
 }
 
-bool PPBADV3::Power::SetDewPort(size_t port, bool enabled, double dutyCycle)
+bool Power::SetDewPort(size_t port, bool enabled, double dutyCycle)
 {
     int percent = static_cast<int>(dutyCycle);
-    return m_link->control({"D", port}, enabled ? percent : 0u);
+    return m_device.control({"D", port}, enabled ? percent : 0u);
 }
 
-bool PPBADV3::Power::SetVariablePort(size_t port, bool enabled, double voltage)
+bool Power::SetVariablePort(size_t port, bool enabled, double voltage)
 {
     // The device does not support fractional voltages.
     double truncatedVoltage = std::trunc(voltage);
@@ -348,7 +251,7 @@ bool PPBADV3::Power::SetVariablePort(size_t port, bool enabled, double voltage)
     // If a fractional voltage was passed in, force an update of the VariableChannelVoltsNP
     // property so that the user sees that the actual voltage is not fractional.
     if (voltage != truncatedVoltage)
-        m_link->forget("AJ");
+        m_device.link().forget("AJ");
 
     unsigned integralVolts = static_cast<unsigned>(truncatedVoltage);
 
@@ -357,7 +260,7 @@ bool PPBADV3::Power::SetVariablePort(size_t port, bool enabled, double voltage)
     std::optional<unsigned> currentVoltage;
     std::optional<bool> currentEnabled;
     AdjusterStatus status;
-    if (auto outcome = m_link->query(status); !outcome.has_value())
+    if (auto outcome = m_device.query(status); !outcome.has_value())
     {
         currentVoltage = status.voltage.at(port);
         currentEnabled = status.on.at(port);
@@ -377,18 +280,18 @@ bool PPBADV3::Power::SetVariablePort(size_t port, bool enabled, double voltage)
     return ok;
 }
 
-bool PPBADV3::Power::SetLEDEnabled(bool enabled)
+bool Power::SetLEDEnabled(bool enabled)
 {
-    return m_link->control("PL", enabled);
+    return m_device.control("PL", enabled);
 }
 
-bool PPBADV3::Power::SetAutoDewEnabled(size_t port, bool enabled)
+bool Power::SetAutoDewEnabled(size_t port, bool enabled)
 {
     // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
-    return m_link->control({"ADW", port}, enabled);
+    return m_device.control({"ADW", port}, enabled);
 }
 
-bool PPBADV3::Power::CyclePower()
+bool Power::CyclePower()
 {
     LOG_INFO("Cycling power ports...");
     bool ok = doCyclePower();
@@ -401,38 +304,37 @@ bool PPBADV3::Power::CyclePower()
     return ok;
 }
 
-bool PPBADV3::Power::SetUSBPort(size_t port, bool enabled)
+bool Power::SetUSBPort(size_t port, bool enabled)
 {
-    return m_link->control({"U", port}, enabled);
+    return m_device.control({"U", port}, enabled);
 }
 
-void PPBADV3::Power::init(Context &ctx)
+void Power::init()
 {
-    m_deviceName = ctx.deviceName();
     initPowerInterface();
-    initPowerOnBoot(ctx);
-    initAutoDewSettings(ctx);
+    initPowerOnBoot();
+    initAutoDewSettings();
 }
 
-void PPBADV3::Power::updateProperties(Context &ctx, bool connected)
+void Power::updateProperties(bool connected)
 {
     if (connected)
     {
-        ctx.defineProperty(m_powerOnBoot);
-        ctx.defineProperty(globalAutoDewAggr);
-        ctx.defineProperty(perPortAutoDewAggr);
+        m_device.defineProperty(m_powerOnBoot);
+        m_device.defineProperty(globalAutoDewAggr);
+        m_device.defineProperty(perPortAutoDewAggr);
     }
     else
     {
-        ctx.deleteProperty(m_powerOnBoot);
-        ctx.deleteProperty(globalAutoDewAggr);
-        ctx.deleteProperty(perPortAutoDewAggr);
+        m_device.deleteProperty(m_powerOnBoot);
+        m_device.deleteProperty(globalAutoDewAggr);
+        m_device.deleteProperty(perPortAutoDewAggr);
     }
 
     PI::updateProperties();
 }
 
-void PPBADV3::Power::save(FILE *fp)
+void Power::save(FILE *fp)
 {
     m_powerOnBoot.save(fp);
     globalAutoDewAggr.save(fp);
@@ -440,26 +342,26 @@ void PPBADV3::Power::save(FILE *fp)
     PI::saveConfigItems(fp);
 }
 
-bool PPBADV3::Power::onSwitch(SwitchEvent &ev)
+bool Power::onSwitch(SwitchEvent &ev)
 {
     if (processSwitchForPowerOnBoot(ev))
         return true;
     return PI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
 }
 
-bool PPBADV3::Power::onNumber(NumberEvent &ev)
+bool Power::onNumber(NumberEvent &ev)
 {
     if (processNumberForAutoDew(ev))
         return true;
     return PI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
 
-bool PPBADV3::Power::onText(TextEvent &ev)
+bool Power::onText(TextEvent &ev)
 {
     return PI::processText(ev.deviceName, ev.propertyName, ev.texts, ev.names, ev.count);
 }
 
-bool PPBADV3::Power::onTick(Context &)
+bool Power::onTick()
 {
     if (!updatePowerPortStatus())
         return false;
@@ -470,7 +372,7 @@ bool PPBADV3::Power::onTick(Context &)
     return true;
 }
 
-void PPBADV3::Power::initPowerInterface()
+void Power::initPowerInterface()
 {
     // Power Interface
     // TODO: Use port counts to determine capability flags
@@ -478,7 +380,7 @@ void PPBADV3::Power::initPowerInterface()
                       POWER_HAS_VOLTAGE_SENSOR | POWER_HAS_OVERALL_CURRENT |
                       POWER_HAS_LED_TOGGLE | POWER_HAS_AUTO_DEW | POWER_HAS_POWER_CYCLE | POWER_HAS_USB_TOGGLE);
 
-    PI::initProperties(PI::POWER_TAB, POWER_PORT_COUNT, DEW_HEATER_COUNT, ADJUSTER_COUNT, DEW_HEATER_COUNT, USB_COUNT);
+    PI::initProperties(PI::POWER_TAB, kPowerPortCount, kDewHeaterCount, kAdjusterCount, kDewHeaterCount, kUsbPortCount);
 
     // Set Variable port label
     PI::VariableChannelLabelsTP[0].setLabel("Adj Out");
@@ -491,48 +393,48 @@ void PPBADV3::Power::initPowerInterface()
     PI::VariableChannelVoltsNP[0].setFormat("%.1f");
 
     // Populate PI::USBPortLabelsTP with custom labels
-    if (PI::USBPortLabelsTP.size() >= USB_COUNT)
+    if (PI::USBPortLabelsTP.size() >= kUsbPortCount)
     {
-        for (int i = 0; i < USB_COUNT; ++i)
+        for (int i = 0; i < kUsbPortCount; ++i)
             PI::USBPortLabelsTP[i].setLabel("USB Port " + std::to_string(i + 1));
     }
 }
 
-void PPBADV3::Power::initPowerOnBoot(Context &ctx)
+void Power::initPowerOnBoot()
 {
     // TODO: Initialize states with PS command result
     int pobChannel = 0;
-    for (int i = 1; i <= POWER_PORT_COUNT; ++i)
+    for (int i = 1; i <= kPowerPortCount; ++i)
     {
         std::string port = std::to_string(i);
         m_powerOnBoot[pobChannel++].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
     }
-    for (int i = 1; i <= ADJUSTER_COUNT; ++i)
+    for (int i = 1; i <= kAdjusterCount; ++i)
     {
         m_powerOnBoot[pobChannel].fill("POWER_PORT_" + std::to_string(pobChannel + 1),
                                        "Adjustable Voltage Port " + std::to_string(i), ISS_ON);
         ++pobChannel;
     }
-    m_powerOnBoot.fill(ctx.deviceName(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+    m_powerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 }
 
-void PPBADV3::Power::initAutoDewSettings(Context &ctx)
+void Power::initAutoDewSettings()
 {
     // Global
     globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
-    globalAutoDewAggr.fill(ctx.deviceName(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+    globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
     // Per port
-    for (int i = 0; i < DEW_HEATER_COUNT; ++i)
+    for (int i = 0; i < kDewHeaterCount; ++i)
     {
         std::string port = std::to_string(i + 1);
         perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
     }
-    // TODO (TODEW!) : Use tab name constant
-    perPortAutoDewAggr.fill(ctx.deviceName(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+
+    perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 }
 
-bool PPBADV3::Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
+bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 {
     // TODO: Read states upon connection
 
@@ -544,23 +446,23 @@ bool PPBADV3::Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
     for (int channel = 0; channel < ev.count; ++channel)
         mask += (ev.states[channel] ? '1' : '0');
 
-    bool ok = ev.context.link().control("PS", mask);
+    bool ok = m_device.control("PS", mask);
 
     m_powerOnBoot.update(ev.states, ev.names, ev.count);
     m_powerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
     m_powerOnBoot.apply();
 
-    ev.context.saveConfig(m_powerOnBoot);
+    m_device.saveConfig(m_powerOnBoot);
     return true;
 }
 
-bool PPBADV3::Power::processNumberForAutoDew(NumberEvent &ev)
+bool Power::processNumberForAutoDew(NumberEvent &ev)
 {
     // Auto Dew Aggressiveness (Global)
     if (globalAutoDewAggr.isNameMatch(ev.propertyName))
     {
         unsigned aggressiveness = ev.values[0];
-        if (ev.context.link().control("DA", aggressiveness))
+        if (m_device.control("DA", aggressiveness))
         {
             globalAutoDewAggr[0].setValue(aggressiveness);
             globalAutoDewAggr.setState(IPS_OK);
@@ -577,15 +479,15 @@ bool PPBADV3::Power::processNumberForAutoDew(NumberEvent &ev)
     // Auto Dew Aggressiveness per Port
     if (perPortAutoDewAggr.isNameMatch(ev.propertyName))
     {
-        if (ev.count < DEW_HEATER_COUNT)
+        if (ev.count < kDewHeaterCount)
             return true;
 
         bool ok = true;
-        for (unsigned channel = 0; channel < DEW_HEATER_COUNT; ++channel)
+        for (unsigned channel = 0; channel < kDewHeaterCount; ++channel)
         {
             unsigned aggressiveness = ev.values[channel];
             ev.values[channel] = aggressiveness;
-            ok = ev.context.link().control({"DA", channel}, aggressiveness) &&ok;
+            ok = m_device.control({"DA", channel}, aggressiveness) &&ok;
         }
 
         if (ok)
@@ -593,46 +495,46 @@ bool PPBADV3::Power::processNumberForAutoDew(NumberEvent &ev)
 
         perPortAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
         perPortAutoDewAggr.apply();
-        ev.context.saveConfig(globalAutoDewAggr);
+        m_device.saveConfig(globalAutoDewAggr);
         return true;
     }
 
     return false;
 }
 
-bool PPBADV3::Power::setPowerEnabled(unsigned int channel, bool on)
+bool Power::setPowerEnabled(unsigned int channel, bool on)
 {
-    return m_link->control({"P", channel}, on ? 100u : 0u);
+    return m_device.control({"P", channel}, on ? 100u : 0u);
 }
 
-bool PPBADV3::Power::setAdjustableVoltage(unsigned int channel, unsigned int voltage)
+bool Power::setAdjustableVoltage(unsigned int channel, unsigned int voltage)
 {
     if (channel != 0u || voltage <= 1u)
         return false;
-    return m_link->control("PJ", voltage);
+    return m_device.control("PJ", voltage);
 }
 
-bool PPBADV3::Power::setAdjustableEnabled(unsigned channel, bool enabled)
+bool Power::setAdjustableEnabled(unsigned channel, bool enabled)
 {
     if (channel != 0u)
         return false;
-    return m_link->control("PJ", enabled);
+    return m_device.control("PJ", enabled);
 }
 
-bool PPBADV3::Power::doCyclePower()
+bool Power::doCyclePower()
 {
     // Query which ports are currently on.
     PowerStatus power;
-    if (auto outcome = m_link->query(power); outcome.has_value())
+    if (auto outcome = m_device.query(power); outcome.has_value())
         return *outcome;
 
     // Turn off all power ports
     bool ok = true;
-    for (unsigned channel = 0; channel < POWER_PORT_COUNT; ++channel)
+    for (unsigned channel = 0; channel < kPowerPortCount; ++channel)
         ok = setPowerEnabled(channel, false) && ok;
 
     // Turn off all adjustable voltage ports
-    for (unsigned channel = 0; channel < ADJUSTER_COUNT; ++channel)
+    for (unsigned channel = 0; channel < kAdjusterCount; ++channel)
         ok = setAdjustableEnabled(channel, false) && ok;
 
     // Delay. Suspending the thread isn't pretty, but it has the advantage of
@@ -659,10 +561,10 @@ bool PPBADV3::Power::doCyclePower()
     return ok;
 }
 
-bool PPBADV3::Power::updatePowerPortStatus()
+bool Power::updatePowerPortStatus()
 {
     PowerStatus info;
-    if (auto outcome = m_link->poll(info); outcome.has_value())
+    if (auto outcome = m_device.poll(info); outcome.has_value())
         return *outcome;
 
     updateSwitches(PowerChannelsSP, info.portOn);
@@ -671,16 +573,16 @@ bool PPBADV3::Power::updatePowerPortStatus()
     return true;
 }
 
-void PPBADV3::Power::updateAdjusterStatus()
+void Power::updateAdjusterStatus()
 {
     AdjusterStatus info;
-    if (auto outcome = m_link->poll(info); outcome.has_value())
+    if (auto outcome = m_device.poll(info); outcome.has_value())
         return;
 
     updateNumbers(VariableChannelVoltsNP, info.voltage);
 }
 
-void PPBADV3::Power::updatePowerReadings()
+void Power::updatePowerReadings()
 {
     struct PowerReadings
     {
@@ -704,19 +606,19 @@ void PPBADV3::Power::updatePowerReadings()
     };
 
     PowerReadings info;
-    if (auto outcome = m_link->poll(info); outcome.has_value())
+    if (auto outcome = m_device.poll(info); outcome.has_value())
         return;
 
     updateNumbers(PowerSensorsNP, info.values);
 }
 
-void PPBADV3::Power::updateUsbStatus()
+void Power::updateUsbStatus()
 {
     // TODO: UPB3 code remarks that "USB data may not always be available".
 
     struct UsbStatus
     {
-        std::array<bool, USB_COUNT> on;
+        std::array<bool, kUsbPortCount> on;
 
         constexpr const char *opcode() { return "UA"; }
 
@@ -728,48 +630,53 @@ void PPBADV3::Power::updateUsbStatus()
     };
 
     UsbStatus info;
-    if (auto outcome = m_link->poll(info); outcome.has_value())
+    if (auto outcome = m_device.poll(info); outcome.has_value())
         return;
 
     updateSwitches(PI::USBPortSP, info.on);
     return;
 }
 
+
+//==============================================================================
+// Focuser
+//==============================================================================
+
 //------------------------------------------------------------------------------
-PPBADV3::Focuser::Focuser(DefaultDevice *defaultDevice, Link *link)
-    : INDI::FocuserInterface(defaultDevice),
-      m_link(link)
+Focuser::Focuser(DeviceContext device)
+    : INDI::FocuserInterface(device.base()),
+      m_device(device)
 {}
 
-IPState PPBADV3::Focuser::MoveAbsFocuser(uint32_t targetTicks)
+IPState Focuser::MoveAbsFocuser(uint32_t targetTicks)
 {
-    return m_link->control("SM", targetTicks) ? IPS_BUSY : IPS_ALERT;
+    return m_device.control("SM", targetTicks) ? IPS_BUSY : IPS_ALERT;
 }
 
-IPState PPBADV3::Focuser::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
+IPState Focuser::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 {
     // The device does not echo a leading positive sign in its response.
     int32_t signedTicks = (dir == FOCUS_INWARD) ? -int32_t(ticks) : int32_t(ticks);
-    return m_link->control("SG", signedTicks) ? IPS_BUSY : IPS_ALERT;
+    return m_device.control("SG", signedTicks) ? IPS_BUSY : IPS_ALERT;
 }
 
-bool PPBADV3::Focuser::AbortFocuser()
+bool Focuser::AbortFocuser()
 {
-    Message response = m_link->request({"SH"});
+    Message response = m_device.link().request({"SH"});
     return response == "SH:1";
 }
 
-bool PPBADV3::Focuser::ReverseFocuser(bool enabled)
+bool Focuser::ReverseFocuser(bool enabled)
 {
-    return m_link->control("SR", enabled);
+    return m_device.control("SR", enabled);
 }
 
-bool PPBADV3::Focuser::SyncFocuser(uint32_t ticks)
+bool Focuser::SyncFocuser(uint32_t ticks)
 {
-    return m_link->control("SC", ticks);
+    return m_device.control("SC", ticks);
 }
 
-bool PPBADV3::Focuser::SetFocuserBacklash(int32_t steps)
+bool Focuser::SetFocuserBacklash(int32_t steps)
 {
     // PPBADV3 doesn't have explicit backlash command in documentation
     // TODO: Handle this in software
@@ -778,7 +685,7 @@ bool PPBADV3::Focuser::SetFocuserBacklash(int32_t steps)
     return true;
 }
 
-bool PPBADV3::Focuser::SetFocuserBacklashEnabled(bool enabled)
+bool Focuser::SetFocuserBacklashEnabled(bool enabled)
 {
     // PPBADV3 doesn't have explicit backlash command in documentation
     INDI_UNUSED(enabled);
@@ -786,10 +693,8 @@ bool PPBADV3::Focuser::SetFocuserBacklashEnabled(bool enabled)
     return true;
 }
 
-void PPBADV3::Focuser::init(Context &ctx)
+void Focuser::init()
 {
-    m_deviceName = ctx.deviceName();
-
     m_settings[kMaxSpeed    ].fill("SETTING_MAX_SPEED",     "Max Speed (steps/s)", "%.f", 50,  2000,  50,  200);
     m_settings[kMicrosteps  ].fill("SETTING_MICROSTEPPING", "Microstepping",       "%.f",  1,    32,   1,    2);
     m_settings[kCurrentLimit].fill("SETTING_CURRENT_LIMIT", "Current Limit (mA)",  "%.f", 50,  1500,  50, 1000);
@@ -802,59 +707,59 @@ void PPBADV3::Focuser::init(Context &ctx)
     FI::initProperties(FOCUS_TAB);
 }
 
-void PPBADV3::Focuser::updateProperties(Context &ctx, bool connected)
+void Focuser::updateProperties(bool connected)
 {
     FI::updateProperties();
 
     if (connected)
-        ctx.defineProperty(m_settings);
+        m_device.defineProperty(m_settings);
     else
-        ctx.deleteProperty(m_settings);
+        m_device.deleteProperty(m_settings);
 }
 
-bool PPBADV3::Focuser::onSwitch(SwitchEvent &ev)
+bool Focuser::onSwitch(SwitchEvent &ev)
 {
     return FI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
 }
 
-bool PPBADV3::Focuser::onNumber(NumberEvent &ev)
+bool Focuser::onNumber(NumberEvent &ev)
 {
     if (processNumberForSettings(ev))
         return true;
     return FI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
 
-bool PPBADV3::Focuser::onTick(Context &)
+bool Focuser::onTick()
 {
     updateStepperStatus();
     return true;
 }
 
-void PPBADV3::Focuser::save(FILE *fp)
+void Focuser::save(FILE *fp)
 {
     m_settings.save(fp);
     FI::saveConfigItems(fp);
 }
 
-bool PPBADV3::Focuser::processNumberForSettings(NumberEvent &ev)
+bool Focuser::processNumberForSettings(NumberEvent &ev)
 {
     if (!m_settings.isNameMatch(ev.propertyName))
         return false;
 
     m_settings.update(ev.values, ev.names, ev.count);
 
-    m_link->control("SS",    static_cast<unsigned>(m_settings[kMaxSpeed    ].getValue()));
-    m_link->control("MSTEP", static_cast<unsigned>(m_settings[kMicrosteps  ].getValue()));
-    m_link->control("MCUR",  static_cast<unsigned>(m_settings[kCurrentLimit].getValue()));
-    m_link->control("MHLD",  static_cast<bool    >(m_settings[kHoldTorque  ].getValue()));
+    m_device.control("SS",    static_cast<unsigned>(m_settings[kMaxSpeed    ].getValue()));
+    m_device.control("MSTEP", static_cast<unsigned>(m_settings[kMicrosteps  ].getValue()));
+    m_device.control("MCUR",  static_cast<unsigned>(m_settings[kCurrentLimit].getValue()));
+    m_device.control("MHLD",  static_cast<bool    >(m_settings[kHoldTorque  ].getValue()));
 
     m_settings.setState(IPS_OK);
     m_settings.apply();
-    ev.context.saveConfig(m_settings);
+    m_device.saveConfig(m_settings);
     return true;
 }
 
-void PPBADV3::Focuser::updateStepperStatus()
+void Focuser::updateStepperStatus()
 {
     struct StepperStatus
     {
@@ -871,15 +776,15 @@ void PPBADV3::Focuser::updateStepperStatus()
         }
     };
 
-    StepperStatus stepper;
-    if (auto outcome = m_link->poll(stepper); outcome.has_value())
+    StepperStatus info;
+    if (auto outcome = m_device.poll(info); outcome.has_value())
         return;
 
-    bool positionChanged = stepper.position != FocusAbsPosNP[0].getValue();
+    bool positionChanged = info.position != FocusAbsPosNP[0].getValue();
     if (positionChanged)
-        FI::FocusAbsPosNP[0].setValue(stepper.position);
+        FI::FocusAbsPosNP[0].setValue(info.position);
 
-    if (FocusAbsPosNP.getState() == IPS_BUSY && !stepper.isRunning)
+    if (FocusAbsPosNP.getState() == IPS_BUSY && !info.isRunning)
     {
         FI::FocusAbsPosNP.setState(IPS_OK);
         FI::FocusRelPosNP.setState(IPS_OK);
@@ -891,20 +796,26 @@ void PPBADV3::Focuser::updateStepperStatus()
         FocusAbsPosNP.apply();
     }
 
-    if (stepper.isReversed != FocusReverseSP[INDI_ENABLED].getState())
+    if (info.isReversed != FocusReverseSP[INDI::BaseDevice::INDI_ENABLED].getState())
     {
-        FI::FocusReverseSP[INDI_ENABLED].setState(stepper.isReversed ? ISS_ON : ISS_OFF);
-        FI::FocusReverseSP[INDI_DISABLED].setState(stepper.isReversed ? ISS_OFF : ISS_ON);
+        FI::FocusReverseSP[INDI::BaseDevice::INDI_ENABLED].setState(info.isReversed ? ISS_ON : ISS_OFF);
+        FI::FocusReverseSP[INDI::BaseDevice::INDI_DISABLED].setState(info.isReversed ? ISS_OFF : ISS_ON);
         FI::FocusReverseSP.apply();
     }
 }
 
+
+//==============================================================================
+// Weather
+//==============================================================================
+
 //------------------------------------------------------------------------------
-PPBADV3::Weather::Weather(DefaultDevice *defaultDevice)
-    : INDI::WeatherInterface(defaultDevice)
+Weather::Weather(DeviceContext device)
+    : INDI::WeatherInterface(device.base()),
+      m_device(device)
 {}
 
-void PPBADV3::Weather::init(Context &)
+void Weather::init()
 {
     WI::initProperties(ENVIRONMENT_TAB, ENVIRONMENT_TAB);
     addParameter("WEATHER_TEMPERATURE", "Temperature (C)", -15,  35, 15);
@@ -913,17 +824,17 @@ void PPBADV3::Weather::init(Context &)
     setCriticalParameter("WEATHER_TEMPERATURE");
 }
 
-void PPBADV3::Weather::updateProperties(Context &, bool)
+void Weather::updateProperties(bool)
 {
     WI::updateProperties();
 }
 
-bool PPBADV3::Weather::onNumber(NumberEvent &ev)
+bool Weather::onNumber(NumberEvent &ev)
 {
     return WI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
 
-bool PPBADV3::Weather::onTick(Context &ctx)
+bool Weather::onTick()
 {
     // TODO: UPB3 code remarks that "ES data may not always be available"
 
@@ -944,7 +855,7 @@ bool PPBADV3::Weather::onTick(Context &ctx)
     };
 
     EnvironmentReadings info;
-    if (auto outcome = ctx.link().poll(info); outcome.has_value())
+    if (auto outcome = m_device.poll(info); outcome.has_value())
         return *outcome;
 
     if (info.sensorOk)
@@ -962,9 +873,115 @@ bool PPBADV3::Weather::onTick(Context &ctx)
     return true;
 }
 
-void PPBADV3::Weather::save(FILE *fp)
+void Weather::save(FILE *fp)
 {
     WI::saveConfigItems(fp);
+}
+
+
+//==============================================================================
+// System
+//==============================================================================
+
+//------------------------------------------------------------------------------
+System::System(DeviceContext device)
+    : m_device(device)
+{}
+
+void System::init()
+{
+    m_firmware[kVersion].fill("VERSION", "Version", "NA");
+    m_firmware[kUptime].fill("UPTIME", "Uptime (s)", "NA");
+    m_firmware.fill(m_device.name(), "FIRMWARE_INFO", FIRMWARE_TAB, FIRMWARE_TAB, IP_RO, 60, IPS_IDLE);
+
+    m_reboot[0].fill("REBOOT", "Reboot Device", ISS_OFF);
+    m_reboot.fill(m_device.name(), "REBOOT_DEVICE", "Device", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
+
+    m_consumption[kAvgAmps  ].fill("CONSUMPTION_AVG_AMPS",   "Avg. Amps",  "%4.2f", 0, 999, 100, 0);
+    m_consumption[kAmpHours ].fill("CONSUMPTION_AMP_HOURS",  "Amp Hours",  "%4.2f", 0, 999, 100, 0);
+    m_consumption[kWattHours].fill("CONSUMPTION_WATT_HOURS", "Watt Hours", "%4.2f", 0, 999, 100, 0);
+    m_consumption.fill(m_device.name(), "POWER_CONSUMPTION", "Consumption", MAIN_CONTROL_TAB, IP_RO, 60, IPS_IDLE);
+}
+
+void System::updateProperties(bool connected)
+{
+    if (connected)
+    {
+        m_device.defineProperty(m_firmware);
+        m_device.defineProperty(m_consumption);
+        m_device.defineProperty(m_reboot);
+
+        updateFirmwareVersion();
+    }
+    else
+    {
+        m_device.deleteProperty(m_firmware);
+        m_device.deleteProperty(m_consumption);
+        m_device.deleteProperty(m_reboot);
+    }
+}
+
+bool System::onSwitch(SwitchEvent &event)
+{
+    if (!m_reboot.isNameMatch(event.propertyName))
+        return false;
+
+    auto getDeviceName = [&event]() { return event.deviceName; };
+    LOG_INFO("Rebooting device...");
+
+    bool ok = m_device.link().send("PF");
+    m_reboot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_reboot.apply();
+    return true;
+}
+
+void System::onTick()
+{
+    updateConsumption();
+}
+
+void System::updateFirmwareVersion()
+{
+    // Response: PV:<version>
+    struct Firmware
+    {
+        std::string version;
+        constexpr const char* opcode() { return "PV"; }
+        void parse(Parser &in) { in >> version; }
+    };
+
+    Firmware info;
+    if (auto outcome = m_device.query(info); outcome.has_value())
+        return;
+
+    LOGF_INFO("Detected firmware %s", info.version.c_str());
+
+    m_firmware[kVersion].setText(info.version);
+    m_firmware.apply();
+}
+
+void System::updateConsumption()
+{
+    struct PowerConsumption
+    {
+        std::array<float, kConsumptionItemCount> stats = {0};
+        std::string uptime;
+
+        constexpr const char *opcode() { return "PC"; }
+
+        void parse(Parser &in)
+        {
+            // Response: PC:<avgAmps>:<ampHours>:<wattHours>:<uptimeSeconds>
+            in >> stats >> uptime;
+        }
+    };
+
+    PowerConsumption info;
+    if (auto outcome = m_device.poll(info); outcome.has_value())
+        return;
+
+    updateNumbers(m_consumption, info.stats);
+    updateText(m_firmware, info.uptime, kUptime);
 }
 
 
@@ -975,9 +992,10 @@ void PPBADV3::Weather::save(FILE *fp)
 //------------------------------------------------------------------------------
 PPBADV3::PPBADV3() :
     INDI::DefaultDevice(),
-    m_power(this, &m_link),
-    m_focuser(this, &m_link),
-    m_weather(this)
+    m_power(DeviceContext{this, m_contextProvider, m_link}),
+    m_focuser(DeviceContext{this, m_contextProvider, m_link}),
+    m_weather(DeviceContext{this, m_contextProvider, m_link}),
+    m_system(DeviceContext{this, m_contextProvider, m_link})
 {
     setVersion(kDriverVersionMajor, kDriverVersionMinor);
 }
@@ -1014,7 +1032,7 @@ bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states,
 {
     if (dev && std::string_view(dev) == getDeviceName())
     {
-        SwitchEvent event{{this}, getDeviceName(), name, states, names, n};
+        SwitchEvent event{getDeviceName(), name, states, names, n};
 
         if (m_power.onSwitch(event))
             return true;
@@ -1032,7 +1050,7 @@ bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], 
 {
     if (dev && std::string_view(dev) == getDeviceName())
     {
-        NumberEvent event{this, getDeviceName(), name, values, names, n};
+        NumberEvent event{getDeviceName(), name, values, names, n};
 
         if (m_power.onNumber(event))
             return true;
@@ -1050,7 +1068,7 @@ bool PPBADV3::ISNewText(const char * dev, const char * name, char * texts[], cha
 {
     if (dev && std::string_view(dev) == getDeviceName())
     {
-        TextEvent event{this, getDeviceName(), name, texts, names, n};
+        TextEvent event{getDeviceName(), name, texts, names, n};
         if (m_power.onText(event)) // USB/Power labels
             return true;
     }
@@ -1077,12 +1095,11 @@ void PPBADV3::TimerHit()
         return;
     }
 
-    Context context(this);
-    if (m_power.onTick(context))
+    if (m_power.onTick())
     {
-        m_focuser.onTick(context);
-        m_weather.onTick(context);
-        m_system.onTick(context);
+        m_focuser.onTick();
+        m_weather.onTick();
+        m_system.onTick();
     }
 
     SetTimer(getCurrentPollingPeriod());
@@ -1097,11 +1114,10 @@ bool PPBADV3::initProperties()
 
     addAuxControls();
 
-    Context context(this);
-    m_power.init(context);
-    m_focuser.init(context);
-    m_weather.init(context);
-    m_system.init(context);
+    m_power.init();
+    m_focuser.init();
+    m_weather.init();
+    m_system.init();
 
     // Serial Connection
     // TODO: Who deletes m_serialConnection?
@@ -1120,13 +1136,12 @@ bool PPBADV3::updateProperties()
 {
     INDI::DefaultDevice::updateProperties();
 
-    Context context(this);
     bool connected = isConnected();
 
-    m_power.updateProperties(context, connected);
-    m_focuser.updateProperties(context, connected);
-    m_weather.updateProperties(context, connected);
-    m_system.updateProperties(context, connected);
+    m_power.updateProperties(connected);
+    m_focuser.updateProperties(connected);
+    m_weather.updateProperties(connected);
+    m_system.updateProperties(connected);
 
     m_setupComplete = isConnected();
 
