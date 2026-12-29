@@ -43,9 +43,7 @@ namespace PegasusAstro
 {
 
 //------------------------------------------------------------------------------
-class PPBADV3 :
-    public INDI::DefaultDevice,
-    public INDI::WeatherInterface
+class PPBADV3 : public INDI::DefaultDevice
 {
     public:
         PPBADV3();
@@ -63,12 +61,6 @@ class PPBADV3 :
 
         // Event loop
         virtual void TimerHit() override;
-
-        // Weather Overrides
-        virtual IPState updateWeather() override
-        {
-            return IPS_OK;
-        }
 
     private:
         struct PowerStatus;
@@ -121,8 +113,8 @@ class PPBADV3 :
             int count = 0;
         };
 
-        std::uint16_t driverVersionMajor = 1;
-        std::uint16_t driverVersionMinor = 0;
+        static constexpr std::uint16_t kDriverVersionMajor = 1;
+        static constexpr std::uint16_t kDriverVersionMinor = 0;
 
         // Port Counts
         static constexpr int POWER_PORT_COUNT = 4;
@@ -133,9 +125,6 @@ class PPBADV3 :
         // Device Communications
         bool handshake();
 
-        // Updates
-        bool updateEnvironmentReadings();
-
         // Member variables
         std::optional<Tty> m_tty;
         Link m_link;
@@ -144,30 +133,8 @@ class PPBADV3 :
 
 
         //======================================================================
-        // Nested Devices
+        // Components
         //======================================================================
-
-        class System
-        {
-            public:
-                void init(Context &ctx);
-                void updateProperties(Context &ctx, bool connected);
-                bool onSwitch(SwitchEvent& event);
-                void onTick(Context &ctx);
-
-            private:
-                enum : unsigned { kVersion, kUptime, kFirmwareItemCount };
-                enum : unsigned { kAvgAmps, kAmpHours, kWattHours, kConsumptionItemCount };
-
-                void updateFirmwareVersion(Context &ctx);
-                void updateConsumption(Context &ctx);
-
-                INDI::PropertyText m_firmware{kFirmwareItemCount};
-                INDI::PropertyText m_uptime{1};
-                INDI::PropertyNumber m_consumption{kConsumptionItemCount};
-                INDI::PropertySwitch m_reboot{1};
-        }
-        m_system;
 
         class Power : public INDI::PowerInterface
         {
@@ -230,7 +197,7 @@ class PPBADV3 :
             void init(Context &ctx);
             void updateProperties(Context &ctx, bool connected);
             bool onSwitch(SwitchEvent& ev);
-            bool onNumber(NumberEvent& event);
+            bool onNumber(NumberEvent& ev);
             bool onTick(Context &ctx);
             void save(FILE *fp);
 
@@ -246,6 +213,41 @@ class PPBADV3 :
             Link *m_link = nullptr;
         }
         m_focuser;
+
+        class Weather : public INDI::WeatherInterface
+        {
+        public:
+            Weather(DefaultDevice *defaultDevice);
+            IPState updateWeather() override { return IPS_OK; }
+            void init(Context &ctx);
+            void updateProperties(Context &ctx, bool connected);
+            bool onNumber(NumberEvent& ev);
+            bool onTick(Context &ctx);
+            void save(FILE *fp);
+        }
+        m_weather;
+
+        class System
+        {
+            public:
+                void init(Context &ctx);
+                void updateProperties(Context &ctx, bool connected);
+                bool onSwitch(SwitchEvent& event);
+                void onTick(Context &ctx);
+
+            private:
+                enum : unsigned { kVersion, kUptime, kFirmwareItemCount };
+                enum : unsigned { kAvgAmps, kAmpHours, kWattHours, kConsumptionItemCount };
+
+                void updateFirmwareVersion(Context &ctx);
+                void updateConsumption(Context &ctx);
+
+                INDI::PropertyText m_firmware{kFirmwareItemCount};
+                INDI::PropertyText m_uptime{1};
+                INDI::PropertyNumber m_consumption{kConsumptionItemCount};
+                INDI::PropertySwitch m_reboot{1};
+        }
+        m_system;
 
         friend class Context;
 };

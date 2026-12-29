@@ -899,6 +899,74 @@ void PPBADV3::Focuser::updateStepperStatus()
     }
 }
 
+//------------------------------------------------------------------------------
+PPBADV3::Weather::Weather(DefaultDevice *defaultDevice)
+    : INDI::WeatherInterface(defaultDevice)
+{}
+
+void PPBADV3::Weather::init(Context &)
+{
+    WI::initProperties(ENVIRONMENT_TAB, ENVIRONMENT_TAB);
+    addParameter("WEATHER_TEMPERATURE", "Temperature (C)", -15,  35, 15);
+    addParameter("WEATHER_HUMIDITY",    "Humidity %",        0, 100, 15);
+    addParameter("WEATHER_DEWPOINT",    "Dew Point (C)",     0, 100, 15);
+    setCriticalParameter("WEATHER_TEMPERATURE");
+}
+
+void PPBADV3::Weather::updateProperties(Context &, bool)
+{
+    WI::updateProperties();
+}
+
+bool PPBADV3::Weather::onNumber(NumberEvent &ev)
+{
+    return WI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
+}
+
+bool PPBADV3::Weather::onTick(Context &ctx)
+{
+    // TODO: UPB3 code remarks that "ES data may not always be available"
+
+    struct EnvironmentReadings
+    {
+        float temperature = 0;
+        float humidity = 0;
+        float dewpoint = 0;
+        bool sensorOk = false;
+
+        constexpr const char *opcode() { return "ES"; }
+
+        void parse(Parser &in)
+        {
+            // Response: ES:<tempC>:<humidity>:<dewpointC>:<sensorOk>
+            in >> temperature >> humidity >> dewpoint >> sensorOk;
+        }
+    };
+
+    EnvironmentReadings info;
+    if (auto outcome = ctx.link().poll(info); outcome.has_value())
+        return *outcome;
+
+    if (info.sensorOk)
+    {
+        WI::setParameterValue("WEATHER_TEMPERATURE", info.temperature);
+        WI::setParameterValue("WEATHER_HUMIDITY", info.humidity);
+        WI::setParameterValue("WEATHER_DEWPOINT", info.sensorOk);
+
+        if (WI::syncCriticalParameters())
+            WI::critialParametersLP.apply();
+    }
+
+    WI::ParametersNP.setState(info.sensorOk ? IPS_OK : IPS_ALERT);
+    WI::ParametersNP.apply();
+    return true;
+}
+
+void PPBADV3::Weather::save(FILE *fp)
+{
+    WI::saveConfigItems(fp);
+}
+
 
 //==============================================================================
 // PPBADV3
@@ -907,11 +975,11 @@ void PPBADV3::Focuser::updateStepperStatus()
 //------------------------------------------------------------------------------
 PPBADV3::PPBADV3() :
     INDI::DefaultDevice(),
-    INDI::WeatherInterface(this),
     m_power(this, &m_link),
-    m_focuser(this, &m_link)
+    m_focuser(this, &m_link),
+    m_weather(this)
 {
-    setVersion(driverVersionMajor, driverVersionMinor);
+    setVersion(kDriverVersionMajor, kDriverVersionMinor);
 }
 
 //------------------------------------------------------------------------------
@@ -941,57 +1009,6 @@ bool PPBADV3::handshake()
 }
 
 
-//////////////////////////////////////////////////////////////////////
-/// Updates
-//////////////////////////////////////////////////////////////////////
-
-//------------------------------------------------------------------------------
-bool PPBADV3::updateEnvironmentReadings()
-{
-    // TODO: UPB3 code remarks that "ES data may not always be available"
-
-    struct EnvironmentReadings
-    {
-        float temperature = 0;
-        float humidity = 0;
-        float dewpoint = 0;
-        bool sensorOk = false;
-
-        constexpr const char *opcode() { return "ES"; }
-
-        void parse(Parser &in)
-        {
-            // Response: ES:<tempC>:<humidity>:<dewpointC>:<sensorOk>
-            in >> temperature >> humidity >> dewpoint >> sensorOk;
-        }
-    };
-
-    EnvironmentReadings environment;
-    if (auto outcome = m_link.poll(environment); outcome.has_value())
-        return *outcome;
-
-    if (environment.sensorOk)
-    {
-        WI::setParameterValue("WEATHER_TEMPERATURE", environment.temperature);
-        WI::setParameterValue("WEATHER_HUMIDITY", environment.humidity);
-        WI::setParameterValue("WEATHER_DEWPOINT", environment.sensorOk);
-
-        if (WI::syncCriticalParameters())
-            WI::critialParametersLP.apply();
-    }
-
-    WI::ParametersNP.setState(environment.sensorOk ? IPS_OK : IPS_ALERT);
-    WI::ParametersNP.apply();
-    return true;
-}
-
-
-
-
-//////////////////////////////////////////////////////////////////////
-/// Parameter Handlers
-//////////////////////////////////////////////////////////////////////
-
 //------------------------------------------------------------------------------
 bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states, char * names[], int n)
 {
@@ -999,13 +1016,11 @@ bool PPBADV3::ISNewSwitch(const char * dev, const char * name, ISState * states,
     {
         SwitchEvent event{{this}, getDeviceName(), name, states, names, n};
 
-        if (m_system.onSwitch(event))
-            return true;
-
         if (m_power.onSwitch(event))
             return true;
-
         if (m_focuser.onSwitch(event))
+            return true;
+        if (m_system.onSwitch(event))
             return true;
     }
 
@@ -1021,12 +1036,9 @@ bool PPBADV3::ISNewNumber(const char * dev, const char * name, double values[], 
 
         if (m_power.onNumber(event))
             return true;
-
         if (m_focuser.onNumber(event))
             return true;
-
-        // Weather
-        if (WI::processNumber(dev, name, values, names, n))
+        if (m_weather.onNumber(event))
             return true;
     }
 
@@ -1038,36 +1050,23 @@ bool PPBADV3::ISNewText(const char * dev, const char * name, char * texts[], cha
 {
     if (dev && std::string_view(dev) == getDeviceName())
     {
-        // USB/Power labels
         TextEvent event{this, getDeviceName(), name, texts, names, n};
-        if (m_power.onText(event))
+        if (m_power.onText(event)) // USB/Power labels
             return true;
     }
 
     return INDI::DefaultDevice::ISNewText(dev, name, texts, names, n);
 }
 
-
-//////////////////////////////////////////////////////////////////////
-/// Config
-//////////////////////////////////////////////////////////////////////
-
 //------------------------------------------------------------------------------
 bool PPBADV3::saveConfigItems(FILE * fp)
 {
     INDI::DefaultDevice::saveConfigItems(fp);
-    WI::saveConfigItems(fp);
-
     m_power.save(fp);
     m_focuser.save(fp);
-
+    m_weather.save(fp);
     return true;
 }
-
-
-//////////////////////////////////////////////////////////////////////
-/// Timer
-//////////////////////////////////////////////////////////////////////
 
 //------------------------------------------------------------------------------
 void PPBADV3::TimerHit()
@@ -1081,18 +1080,13 @@ void PPBADV3::TimerHit()
     Context context(this);
     if (m_power.onTick(context))
     {
-        m_system.onTick(context);
         m_focuser.onTick(context);
-        updateEnvironmentReadings();
+        m_weather.onTick(context);
+        m_system.onTick(context);
     }
 
     SetTimer(getCurrentPollingPeriod());
 }
-
-
-//////////////////////////////////////////////////////////////////////
-/// Properties
-//////////////////////////////////////////////////////////////////////
 
 //------------------------------------------------------------------------------
 bool PPBADV3::initProperties()
@@ -1101,20 +1095,13 @@ bool PPBADV3::initProperties()
 
     setDriverInterface(AUX_INTERFACE | FOCUSER_INTERFACE | WEATHER_INTERFACE | POWER_INTERFACE);
 
-
-    // Weather Interface
-    WI::initProperties(ENVIRONMENT_TAB, ENVIRONMENT_TAB);
-    addParameter("WEATHER_TEMPERATURE", "Temperature (C)", -15, 35, 15);
-    addParameter("WEATHER_HUMIDITY", "Humidity %", 0, 100, 15);
-    addParameter("WEATHER_DEWPOINT", "Dew Point (C)", 0, 100, 15);
-    setCriticalParameter("WEATHER_TEMPERATURE");
-
     addAuxControls();
 
     Context context(this);
-    m_system.init(context);
     m_power.init(context);
     m_focuser.init(context);
+    m_weather.init(context);
+    m_system.init(context);
 
     // Serial Connection
     // TODO: Who deletes m_serialConnection?
@@ -1136,24 +1123,12 @@ bool PPBADV3::updateProperties()
     Context context(this);
     bool connected = isConnected();
 
-    m_system.updateProperties(context, connected);
     m_power.updateProperties(context, connected);
     m_focuser.updateProperties(context, connected);
+    m_weather.updateProperties(context, connected);
+    m_system.updateProperties(context, connected);
 
-    if (isConnected())
-    {
-        // Weather
-        WI::updateProperties();
-
-        m_setupComplete = true;
-    }
-    else
-    {
-        // Weather
-        WI::updateProperties();
-
-        m_setupComplete = false;
-    }
+    m_setupComplete = isConnected();
 
     return true;
 }
