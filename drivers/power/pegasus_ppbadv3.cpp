@@ -191,7 +191,7 @@ bool updateTexts(P &prop, const Range &texts, IPState status = IPS_OK)
 
 uint32_t PowerConfig::capabilities() const
 {
-    uint32_t caps = 0;
+    uint32_t caps = PI::POWER_HAS_VOLTAGE_SENSOR | PI::POWER_HAS_OVERALL_CURRENT | PI::POWER_HAS_AUTO_DEW;
 
     if (powerPortCount > 0)
         caps |= PI::POWER_HAS_DC_OUT;
@@ -201,12 +201,8 @@ uint32_t PowerConfig::capabilities() const
         caps |= PI::POWER_HAS_VARIABLE_OUT;
     if (usbPortCount > 0)
         caps |= PI::POWER_HAS_USB_TOGGLE;
-    if (hasPowerReadings)
-        caps |= (PI::POWER_HAS_VOLTAGE_SENSOR | PI::POWER_HAS_OVERALL_CURRENT);
     if (hasPerPortCurrent)
         caps |= PI::POWER_HAS_PER_PORT_CURRENT;
-    if (hasAutoDew)
-        caps |= PI::POWER_HAS_AUTO_DEW;
     if (hasOvervoltageProtection)
         caps |= PI::POWER_HAS_OVER_VOLTAGE_PROTECTION;
 
@@ -368,14 +364,9 @@ void Power::updateProperties(bool connected)
 
 void Power::save(FILE *fp)
 {
-    if (m_config.powerPortCount + m_config.adjusters.size() > 0)
-        m_powerOnBoot.save(fp);
-
-    if (m_config.hasAutoDew)
-    {
-        m_globalAutoDewAggr.save(fp);
-        m_perPortAutoDewAggr.save(fp);
-    }
+    m_powerOnBoot.save(fp);
+    m_globalAutoDewAggr.save(fp);
+    m_perPortAutoDewAggr.save(fp);
 
     PI::saveConfigItems(fp);
 }
@@ -415,9 +406,8 @@ void Power::initPowerInterface()
     // Power Interface
     PI::SetCapability(m_config.capabilities() | POWER_HAS_POWER_CYCLE);
 
-    std::size_t autoDewPortCount = m_config.hasAutoDew == 0 ? 0 : m_config.dewHeaterCount;
     PI::initProperties(PI::POWER_TAB, m_config.powerPortCount, m_config.dewHeaterCount, m_config.adjusters.size(),
-                       autoDewPortCount, m_config.usbPortCount);
+                       m_config.dewHeaterCount, m_config.usbPortCount);
 
     // Set Variable port labels and settings
     for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
@@ -460,9 +450,6 @@ void Power::initPowerOnBoot()
 
 void Power::initAutoDewSettings()
 {
-    if (!m_config.hasAutoDew)
-        return;
-
     // Global
     m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
     m_globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
@@ -501,9 +488,6 @@ bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 
 bool Power::processNumberForAutoDew(NumberEvent &ev)
 {
-    if (!m_config.hasAutoDew)
-        return false;
-
     // Auto Dew Aggressiveness (Global)
     if (m_globalAutoDewAggr.isNameMatch(ev.propertyName))
     {
@@ -635,9 +619,6 @@ void Power::updateAdjusterStatus()
 
 void Power::updatePowerReadings()
 {
-    if (!m_config.hasPowerReadings)
-        return;
-
     struct PowerReadings
     {
         std::array<float, N_POWER_SENSORS> values = {0};
@@ -1162,9 +1143,7 @@ PowerConfig PPBADV3::powerConfig()
     config.powerCycleMsDelay        = 1000;
     config.dewHeaterCount           = 2;
     config.usbPortCount             = 6;
-    config.hasPowerReadings         = true;
     config.hasPerPortCurrent        = false;
-    config.hasAutoDew               = true;
     config.hasOvervoltageProtection = false;
 
     return config;

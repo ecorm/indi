@@ -146,9 +146,7 @@ struct PowerConfig
     uint16_t powerCycleMsDelay = 1000;
     unsigned dewHeaterCount = 0;
     unsigned usbPortCount = 0;
-    bool hasPowerReadings = false;
     bool hasPerPortCurrent = false;
-    bool hasAutoDew = false;
     bool hasOvervoltageProtection = false;
 
     uint32_t capabilities() const;
