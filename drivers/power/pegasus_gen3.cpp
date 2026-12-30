@@ -22,7 +22,7 @@
   file called LICENSE.
 *******************************************************************************/
 
-#include "pegasus_comms.h"
+#include "pegasus_gen3.h"
 
 #include <charconv>
 #include <iomanip>

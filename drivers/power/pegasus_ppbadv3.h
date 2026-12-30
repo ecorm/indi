@@ -28,7 +28,7 @@
 #include "indifocuserinterface.h"
 #include "indiweatherinterface.h"
 #include "indipowerinterface.h"
-#include "pegasus_comms.h"
+#include "pegasus_gen3.h"
 
 #include <cstdint>
 #include <optional>
