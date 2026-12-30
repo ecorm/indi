@@ -134,6 +134,13 @@ class Message
             return *this;
         }
 
+        template <typename T, std::enable_if_t<std::is_floating_point_v<T>, bool> = 0>
+        Message &operator<<(T)
+        {
+            static_assert(!std::is_floating_point_v<T>, "Use Decimal to insert floating point values");
+            return *this;
+        }
+
         Message &operator<<(Decimal number);
 
         Message &operator<<(std::string_view sv);
@@ -493,7 +500,6 @@ class Power : public INDI::PowerInterface
 
         void init();
         void updateProperties(bool connected);
-        void updatePowerOnBoot();
         void save(FILE *fp);
         bool onSwitch(SwitchEvent& ev);
         bool onNumber(NumberEvent& ev);
@@ -531,15 +537,20 @@ class Power : public INDI::PowerInterface
             void parse(Parser &in);
         };
 
+        // TODO: Group by property
         void initPowerInterface();
         void initPowerOnBoot();
         void initAutoDewSettings();
+        void initPwm();
         bool processSwitchForPowerOnBoot(SwitchEvent& ev);
         bool processNumberForAutoDew(NumberEvent& ev);
+        bool processNumberForPwmFreq(NumberEvent& ev);
         bool setPowerEnabled(unsigned channel, bool on);
         bool setAdjustableVoltage(unsigned channel, unsigned voltage);
         bool setAdjustableEnabled(unsigned int channel, bool enabled);
         bool doCyclePower();
+        void updatePowerOnBoot();
+        void updatePwm();
         bool updatePowerPortStatus();
         void updateAdjusterStatus();
         void updatePowerReadings();
@@ -554,6 +565,7 @@ class Power : public INDI::PowerInterface
         INDI::PropertySwitch m_powerOnBoot;
         INDI::PropertyNumber m_globalAutoDewAggr{1};
         INDI::PropertyNumber m_perPortAutoDewAggr;
+        INDI::PropertyNumber m_pwmFrequency;
 };
 
 //------------------------------------------------------------------------------

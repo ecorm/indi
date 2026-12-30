@@ -540,7 +540,8 @@ Power::Power(DeviceContext device, const Config &config)
       m_adjusterStatus(config.adjusters.size()),
       m_usbStatus(config.usbPortCount),
       m_powerOnBoot(config.powerPortCount + config.adjusters.size()),
-      m_perPortAutoDewAggr(config.dewHeaterCount)
+      m_perPortAutoDewAggr(config.dewHeaterCount),
+      m_pwmFrequency(1)
 {}
 
 //------------------------------------------------------------------------------
@@ -632,65 +633,31 @@ void Power::init()
     initPowerInterface();
     initPowerOnBoot();
     initAutoDewSettings();
+    initPwm();
 }
 
 //------------------------------------------------------------------------------
 void Power::updateProperties(bool connected)
 {
+    PI::updateProperties();
+
     if (connected)
     {
         m_device.defineProperty(m_powerOnBoot);
         m_device.defineProperty(m_globalAutoDewAggr);
         m_device.defineProperty(m_perPortAutoDewAggr);
+        m_device.defineProperty(m_pwmFrequency);
 
         updatePowerOnBoot();
+        updatePwm();
     }
     else
     {
         m_device.deleteProperty(m_powerOnBoot);
         m_device.deleteProperty(m_globalAutoDewAggr);
         m_device.deleteProperty(m_perPortAutoDewAggr);
+        m_device.deleteProperty(m_pwmFrequency);
     }
-
-    PI::updateProperties();
-}
-
-//------------------------------------------------------------------------------
-void Power::updatePowerOnBoot()
-{
-    struct PowerOnBoot
-    {
-        std::vector<bool> on;
-
-        PowerOnBoot(const Config &config) : on(config.powerPortCount + config.adjusters.size()) {}
-
-        constexpr const char *opcode() { return "PS"; }
-
-        void parse(Parser &in)
-        {
-            // Response: PS:<1><mask>
-            std::string mask;
-            in >> mask;
-            if (mask.size() != on.size() + 1)
-                return in.fail("invalid mask in response");
-            auto digit = ++mask.begin();
-            for (auto flag : on)
-                flag = *digit++ != '0';
-        }
-    };
-
-    PowerOnBoot info(m_config);
-    bool ok = m_device.query(info);
-
-    if (ok)
-    {
-        unsigned channel = 0;
-        for (auto state : info.on)
-            m_powerOnBoot[channel].setState(state ? ISS_ON : ISS_OFF);
-    }
-
-    m_powerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
-    m_powerOnBoot.apply();
 }
 
 //------------------------------------------------------------------------------
@@ -714,6 +681,8 @@ bool Power::onSwitch(SwitchEvent &ev)
 bool Power::onNumber(NumberEvent &ev)
 {
     if (processNumberForAutoDew(ev))
+        return true;
+    if (processNumberForPwmFreq(ev))
         return true;
     return PI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
@@ -765,6 +734,10 @@ void Power::initPowerInterface()
 //------------------------------------------------------------------------------
 void Power::initPowerOnBoot()
 {
+    // TODO: For UPBv3, the 'PS' command stores the current port states to FRAM.
+    // The switches need to be read-only and another momentary switch needs to
+    // provided to save the port states as power-on-boot.
+
     unsigned channel = 0;
 
     for (unsigned i = 1; i <= m_config.powerPortCount; ++i)
@@ -797,6 +770,13 @@ void Power::initAutoDewSettings()
     }
 
     m_perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+}
+
+//------------------------------------------------------------------------------
+void Power::initPwm()
+{
+    m_pwmFrequency[0].fill("PWM_FREQ_VALUE", "Frequency (Hz)", "%.f", 0, 30000, 1000, 3000);
+    m_pwmFrequency.fill(m_device.name(), "PWM_FREQ", "PWM", DEW_TAB, IP_RW, 60, IPS_IDLE);
 }
 
 //------------------------------------------------------------------------------
@@ -870,6 +850,21 @@ bool Power::processNumberForAutoDew(NumberEvent &ev)
 }
 
 //------------------------------------------------------------------------------
+bool Power::processNumberForPwmFreq(NumberEvent &ev)
+{
+    if (!m_pwmFrequency.isNameMatch(ev.propertyName))
+        return false;
+
+    unsigned frequency = ev.values[0];
+    bool ok = m_device.control("AFREQ", frequency);
+    if (ok)
+        m_pwmFrequency[0].setValue(frequency);
+    m_pwmFrequency.setState(ok ? IPS_OK : IPS_ALERT);
+    m_pwmFrequency.apply();
+    return true;
+}
+
+//------------------------------------------------------------------------------
 bool Power::setPowerEnabled(unsigned int channel, bool on)
 {
     return m_device.control({"P", channel}, on ? 100u : 0u);
@@ -927,6 +922,67 @@ bool Power::doCyclePower()
     }
 
     return ok;
+}
+
+//------------------------------------------------------------------------------
+void Power::updatePowerOnBoot()
+{
+    struct PowerOnBoot
+    {
+        std::vector<bool> on;
+
+        PowerOnBoot(const Config &config) : on(config.powerPortCount + config.adjusters.size()) {}
+
+        constexpr const char *opcode() { return "PS"; }
+
+        void parse(Parser &in)
+        {
+            // Response: PS:<1><mask>
+            std::string mask;
+            in >> mask;
+            if (mask.size() != on.size() + 1)
+                return in.fail("invalid mask in response");
+            auto digit = ++mask.begin();
+            for (auto flag : on)
+                flag = *digit++ != '0';
+        }
+    };
+
+    PowerOnBoot info(m_config);
+    bool ok = m_device.query(info);
+
+    if (ok)
+    {
+        unsigned channel = 0;
+        for (auto state : info.on)
+            m_powerOnBoot[channel].setState(state ? ISS_ON : ISS_OFF);
+    }
+
+    m_powerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_powerOnBoot.apply();
+}
+
+//------------------------------------------------------------------------------
+void Power::updatePwm()
+{
+    struct PwmFrequency
+    {
+        unsigned frequency = 0;
+
+        constexpr const char *opcode() { return "AFREQ"; }
+
+        // Response: AFREQ:<current frequency>
+        void parse(Parser &in) { in >> frequency; }
+    };
+
+    PwmFrequency info;
+    bool ok = m_device.query(info);
+
+    if (ok)
+        m_pwmFrequency[0].setValue(info.frequency);
+
+    m_pwmFrequency.setState(ok ? IPS_OK : IPS_ALERT);
+    m_pwmFrequency.apply();
 }
 
 //------------------------------------------------------------------------------
