@@ -490,14 +490,6 @@ class Power : public INDI::PowerInterface
 
         Power(DeviceContext device, const Config& config);
 
-        bool SetPowerPort(size_t port, bool enabled) override;
-        bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
-        bool SetVariablePort(size_t port, bool enabled, double voltage) override;
-        bool SetLEDEnabled(bool enabled) override;
-        bool SetAutoDewEnabled(size_t port, bool enabled) override;
-        bool CyclePower() override;
-        bool SetUSBPort(size_t port, bool enabled) override;
-
         void init();
         void updateProperties(bool connected);
         void save(FILE *fp);
@@ -537,25 +529,52 @@ class Power : public INDI::PowerInterface
             void parse(Parser &in);
         };
 
-        // TODO: Group by property
+        // Needed for logging macros
+        const char *getDeviceName() const { return m_device.name(); }
+
+        // Power Interface
         void initPowerInterface();
-        void initPowerOnBoot();
-        void initAutoDewSettings();
-        void initPwm();
-        bool processSwitchForPowerOnBoot(SwitchEvent& ev);
-        bool processNumberForAutoDew(NumberEvent& ev);
-        bool processNumberForPwmFreq(NumberEvent& ev);
+        bool updatePowerPortStatus();
+
+        // DC Ports
+        bool SetPowerPort(size_t port, bool enabled) override;
         bool setPowerEnabled(unsigned channel, bool on);
+
+        // Adjustable Ports
+        bool SetVariablePort(size_t port, bool enabled, double voltage) override;
         bool setAdjustableVoltage(unsigned channel, unsigned voltage);
         bool setAdjustableEnabled(unsigned int channel, bool enabled);
-        bool doCyclePower();
-        void updatePowerOnBoot();
-        void updatePwm();
-        bool updatePowerPortStatus();
         void updateAdjusterStatus();
+
+        // Power Cycle
+        bool CyclePower() override;
+        bool doCyclePower();
+
+        // LED
+        bool SetLEDEnabled(bool enabled) override;
+
+        // Power Readings
         void updatePowerReadings();
+
+        // Power On Boot
+        void initPowerOnBoot();
+        bool processSwitchForPowerOnBoot(SwitchEvent& ev);
+        void updatePowerOnBoot();
+
+        // Dew Heaters
+        bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
+        bool SetAutoDewEnabled(size_t port, bool enabled) override;
+        void initAutoDewSettings();
+        bool processNumberForAutoDew(NumberEvent& ev);
+
+        // PWM
+        void initPwm();
+        bool processNumberForPwmFreq(NumberEvent& ev);
+        void updatePwm();
+
+        // USB Ports
+        bool SetUSBPort(size_t port, bool enabled) override;
         void updateUsbStatus();
-        const char *getDeviceName() const { return m_device.name(); }
 
         Config m_config;
         DeviceContext m_device;
@@ -592,9 +611,11 @@ class Focuser : public INDI::FocuserInterface
     private:
         enum : unsigned { kMaxSpeed, kMicrosteps, kCurrentLimit, kHoldTorque, kItemCount };
 
+        // Needed for logging macros
+        const char *getDeviceName() const { return m_device.name(); }
+
         bool processNumberForSettings(NumberEvent& ev);
         void updateStepperStatus();
-        const char *getDeviceName() const { return m_device.name(); }
 
         INDI::PropertyNumber m_settings{kItemCount};
         DeviceContext m_device;
@@ -634,9 +655,11 @@ class System
         enum : unsigned { kVersion, kUptime, kFirmwareItemCount };
         enum : unsigned { kAvgAmps, kAmpHours, kWattHours, kConsumptionItemCount };
 
+        // Needed for logging macros
+        const char *getDeviceName() const { return m_device.name(); }
+
         void updateFirmwareVersion();
         void updateConsumption();
-        const char *getDeviceName() const { return m_device.name(); }
 
         static constexpr const char *kFirmwareGroupLabel = "Firmware";
         INDI::PropertyText m_firmware{kFirmwareItemCount};

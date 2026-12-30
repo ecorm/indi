@@ -464,6 +464,7 @@ bool Link::check(const Parser &p)
     return true;
 }
 
+
 //==============================================================================
 // PowerConfig
 //==============================================================================
@@ -543,89 +544,6 @@ Power::Power(DeviceContext device, const Config &config)
       m_perPortAutoDewAggr(config.dewHeaterCount),
       m_pwmFrequency(1)
 {}
-
-//------------------------------------------------------------------------------
-bool Power::SetPowerPort(size_t port, bool enabled)
-{
-    return setPowerEnabled(port, enabled);
-}
-
-//------------------------------------------------------------------------------
-bool Power::SetDewPort(size_t port, bool enabled, double dutyCycle)
-{
-    int percent = static_cast<int>(dutyCycle);
-    return m_device.control({"D", port}, enabled ? percent : 0u);
-}
-
-//------------------------------------------------------------------------------
-bool Power::SetVariablePort(size_t port, bool enabled, double voltage)
-{
-    // The device does not support fractional voltages.
-    double truncatedVoltage = std::trunc(voltage);
-
-    // If a fractional voltage was passed in, force an update of the VariableChannelVoltsNP
-    // property so that the user sees that the actual voltage is not fractional.
-    if (voltage != truncatedVoltage)
-        m_device.link().forget("AJ");
-
-    unsigned integralVolts = static_cast<unsigned>(truncatedVoltage);
-
-    // The device sometimes drops out when emitting successive PJ voltage commands.
-    // Query the existing voltage before changing it.
-    std::optional<unsigned> currentVoltage;
-    std::optional<bool> currentEnabled;
-    if (m_device.query(m_adjusterStatus))
-    {
-        currentVoltage = m_adjusterStatus.voltage.at(port);
-        currentEnabled = m_adjusterStatus.on.at(port);
-    }
-
-    bool ok = true;
-    if (integralVolts != currentVoltage)
-        ok = setAdjustableVoltage(port, integralVolts);
-
-    // Don't proceed with enabling the port if setting the voltage failed.
-    if (enabled && !ok)
-        return false;
-
-    if (enabled != currentEnabled)
-        ok = setAdjustableEnabled(port, enabled) && ok;
-
-    return ok;
-}
-
-//------------------------------------------------------------------------------
-bool Power::SetLEDEnabled(bool enabled)
-{
-    return m_device.control("PL", enabled);
-}
-
-//------------------------------------------------------------------------------
-bool Power::SetAutoDewEnabled(size_t port, bool enabled)
-{
-    // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
-    return m_device.control({"ADW", port}, enabled);
-}
-
-//------------------------------------------------------------------------------
-bool Power::CyclePower()
-{
-    LOG_INFO("Cycling power ports...");
-    bool ok = doCyclePower();
-
-    if (ok)
-        LOG_INFO("Cycling completed");
-    else
-        LOG_WARN("Errors occurred during port power cycling. Please try again.");
-
-    return ok;
-}
-
-//------------------------------------------------------------------------------
-bool Power::SetUSBPort(size_t port, bool enabled)
-{
-    return m_device.control({"U", port}, enabled);
-}
 
 //------------------------------------------------------------------------------
 void Power::init()
@@ -732,6 +650,191 @@ void Power::initPowerInterface()
 }
 
 //------------------------------------------------------------------------------
+bool Power::updatePowerPortStatus()
+{
+    if (auto outcome = m_device.poll(m_powerStatus); outcome.has_value())
+        return *outcome;
+
+    if (m_config.powerPortCount > 0)
+        updateSwitches(PowerChannelsSP, m_powerStatus.portOn);
+
+    if (!m_config.adjusters.empty())
+        updateSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
+
+    if (m_config.dewHeaterCount > 0)
+        updateNumbers(DewChannelDutyCycleNP, m_powerStatus.dewLevel);
+
+    return true;
+}
+
+//------------------------------------------------------------------------------
+bool Power::SetPowerPort(size_t port, bool enabled)
+{
+    return setPowerEnabled(port, enabled);
+}
+
+//------------------------------------------------------------------------------
+bool Power::setPowerEnabled(unsigned int channel, bool on)
+{
+    return m_device.control({"P", channel}, on ? 100u : 0u);
+}
+
+//------------------------------------------------------------------------------
+bool Power::SetVariablePort(size_t port, bool enabled, double voltage)
+{
+    // The device does not support fractional voltages.
+    double truncatedVoltage = std::trunc(voltage);
+
+    // If a fractional voltage was passed in, force an update of the VariableChannelVoltsNP
+    // property so that the user sees that the actual voltage is not fractional.
+    if (voltage != truncatedVoltage)
+        m_device.link().forget("AJ");
+
+    unsigned integralVolts = static_cast<unsigned>(truncatedVoltage);
+
+    // The device sometimes drops out when emitting successive PJ voltage commands.
+    // Query the existing voltage before changing it.
+    std::optional<unsigned> currentVoltage;
+    std::optional<bool> currentEnabled;
+    if (m_device.query(m_adjusterStatus))
+    {
+        currentVoltage = m_adjusterStatus.voltage.at(port);
+        currentEnabled = m_adjusterStatus.on.at(port);
+    }
+
+    bool ok = true;
+    if (integralVolts != currentVoltage)
+        ok = setAdjustableVoltage(port, integralVolts);
+
+    // Don't proceed with enabling the port if setting the voltage failed.
+    if (enabled && !ok)
+        return false;
+
+    if (enabled != currentEnabled)
+        ok = setAdjustableEnabled(port, enabled) && ok;
+
+    return ok;
+}
+
+//------------------------------------------------------------------------------
+bool Power::setAdjustableVoltage(unsigned int channel, unsigned int voltage)
+{
+    if (channel != 0u || voltage <= 1u)
+        return false;
+    return m_device.control("PJ", voltage);
+}
+
+//------------------------------------------------------------------------------
+bool Power::setAdjustableEnabled(unsigned channel, bool enabled)
+{
+    if (channel != 0u)
+        return false;
+    return m_device.control("PJ", enabled);
+}
+
+//------------------------------------------------------------------------------
+void Power::updateAdjusterStatus()
+{
+    if (m_config.adjusters.empty())
+        return;
+
+    if (auto outcome = m_device.poll(m_adjusterStatus); outcome.has_value())
+        return;
+
+    // updatePowerPortStatus() already updates the adjustable on/off states
+    updateNumbers(VariableChannelVoltsNP, m_adjusterStatus.voltage);
+}
+
+//------------------------------------------------------------------------------
+bool Power::CyclePower()
+{
+    LOG_INFO("Cycling power ports...");
+    bool ok = doCyclePower();
+
+    if (ok)
+        LOG_INFO("Cycling completed");
+    else
+        LOG_WARN("Errors occurred during port power cycling. Please try again.");
+
+    return ok;
+}
+
+//------------------------------------------------------------------------------
+bool Power::doCyclePower()
+{
+    // Query which ports are currently on.
+    if (!m_device.query(m_powerStatus))
+        return false;
+
+    // Turn off all power ports
+    bool ok = true;
+    for (unsigned channel = 0; channel < m_config.powerPortCount; ++channel)
+        ok = setPowerEnabled(channel, false) && ok;
+
+    // Turn off all adjustable voltage ports
+    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+        ok = setAdjustableEnabled(channel, false) && ok;
+
+    // Delay. Suspending the thread isn't pretty, but it has the advantage of
+    // preventing the client from altering the port states while a power cycle
+    // is in progress.
+    usleep(m_config.powerCycleMsDelay * 1000u);
+
+    // Turn on only the power ports that were previously on.
+    for (unsigned channel = 0; channel < m_config.powerPortCount; ++channel)
+    {
+        if (m_powerStatus.portOn[channel])
+            ok = setPowerEnabled(channel, true) && ok;
+    }
+
+    // Turn on only the adjustable voltage ports that were previously on.
+    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+    {
+        if (m_powerStatus.adjustableOn[channel])
+            ok = setAdjustableEnabled(channel, true) && ok;
+    }
+
+    return ok;
+}
+
+//------------------------------------------------------------------------------
+bool Power::SetLEDEnabled(bool enabled)
+{
+    return m_device.control("PL", enabled);
+}
+
+//------------------------------------------------------------------------------
+void Power::updatePowerReadings()
+{
+    struct PowerReadings
+    {
+        std::array<float, N_POWER_SENSORS> values = {0};
+
+        constexpr const char *opcode() { return "VR"; }
+
+        void parse(Parser &in)
+        {
+            // Response: VR:<volts>:<amps>:<watts>
+            float volts = 0;
+            float amps = 0;
+            in >> volts >> amps;
+            values.at(SENSOR_VOLTAGE) = volts;
+            values.at(SENSOR_CURRENT) = amps;
+
+            // The watts reading from the device is in integer format, so it is instead
+            // calculated here using the P=VI formula for greater precision.
+            values.at(SENSOR_POWER) = volts * amps;
+        }
+    };
+
+    PowerReadings info;
+    if (auto outcome = m_device.poll(info); outcome.has_value())
+        return;
+
+    updateNumbers(PowerSensorsNP, info.values);
+}
+
+//------------------------------------------------------------------------------
 void Power::initPowerOnBoot()
 {
     // TODO: For UPBv3, the 'PS' command stores the current port states to FRAM.
@@ -756,30 +859,6 @@ void Power::initPowerOnBoot()
 }
 
 //------------------------------------------------------------------------------
-void Power::initAutoDewSettings()
-{
-    // Global
-    m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
-    m_globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
-
-    // Per port
-    for (unsigned i = 0; i < m_config.dewHeaterCount; ++i)
-    {
-        std::string port = std::to_string(i + 1);
-        m_perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
-    }
-
-    m_perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
-}
-
-//------------------------------------------------------------------------------
-void Power::initPwm()
-{
-    m_pwmFrequency[0].fill("PWM_FREQ_VALUE", "Frequency (Hz)", "%.f", 0, 30000, 1000, 3000);
-    m_pwmFrequency.fill(m_device.name(), "PWM_FREQ", "PWM", DEW_TAB, IP_RW, 60, IPS_IDLE);
-}
-
-//------------------------------------------------------------------------------
 bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 {
     // TODO: Read states upon connection
@@ -800,6 +879,75 @@ bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 
     m_device.saveConfig(m_powerOnBoot);
     return true;
+}
+
+//------------------------------------------------------------------------------
+void Power::updatePowerOnBoot()
+{
+    struct PowerOnBoot
+    {
+        std::vector<bool> on;
+
+        PowerOnBoot(const Config &config) : on(config.powerPortCount + config.adjusters.size()) {}
+
+        constexpr const char *opcode() { return "PS"; }
+
+        void parse(Parser &in)
+        {
+            // Response: PS:<1><mask>
+            std::string mask;
+            in >> mask;
+            if (mask.size() != on.size() + 1)
+                return in.fail("invalid mask in response");
+            auto digit = ++mask.begin();
+            for (auto flag : on)
+                flag = *digit++ != '0';
+        }
+    };
+
+    PowerOnBoot info(m_config);
+    bool ok = m_device.query(info);
+
+    if (ok)
+    {
+        unsigned channel = 0;
+        for (auto state : info.on)
+            m_powerOnBoot[channel].setState(state ? ISS_ON : ISS_OFF);
+    }
+
+    m_powerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_powerOnBoot.apply();
+}
+
+//------------------------------------------------------------------------------
+bool Power::SetDewPort(size_t port, bool enabled, double dutyCycle)
+{
+    int percent = static_cast<int>(dutyCycle);
+    return m_device.control({"D", port}, enabled ? percent : 0u);
+}
+
+//------------------------------------------------------------------------------
+bool Power::SetAutoDewEnabled(size_t port, bool enabled)
+{
+    // Per-port autodew: ADW1:<0|1>, ADW2:<0|1>
+    return m_device.control({"ADW", port}, enabled);
+}
+
+//------------------------------------------------------------------------------
+void Power::initAutoDewSettings()
+{
+    // Global
+    m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
+    m_globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+
+    // Per port
+    for (unsigned i = 0; i < m_config.dewHeaterCount; ++i)
+    {
+        std::string port = std::to_string(i + 1);
+        m_perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
+    }
+
+    m_perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 }
 
 //------------------------------------------------------------------------------
@@ -850,6 +998,13 @@ bool Power::processNumberForAutoDew(NumberEvent &ev)
 }
 
 //------------------------------------------------------------------------------
+void Power::initPwm()
+{
+    m_pwmFrequency[0].fill("PWM_FREQ_VALUE", "Frequency (Hz)", "%.f", 0, 30000, 1000, 3000);
+    m_pwmFrequency.fill(m_device.name(), "PWM_FREQ", "PWM", DEW_TAB, IP_RW, 60, IPS_IDLE);
+}
+
+//------------------------------------------------------------------------------
 bool Power::processNumberForPwmFreq(NumberEvent &ev)
 {
     if (!m_pwmFrequency.isNameMatch(ev.propertyName))
@@ -862,104 +1017,6 @@ bool Power::processNumberForPwmFreq(NumberEvent &ev)
     m_pwmFrequency.setState(ok ? IPS_OK : IPS_ALERT);
     m_pwmFrequency.apply();
     return true;
-}
-
-//------------------------------------------------------------------------------
-bool Power::setPowerEnabled(unsigned int channel, bool on)
-{
-    return m_device.control({"P", channel}, on ? 100u : 0u);
-}
-
-//------------------------------------------------------------------------------
-bool Power::setAdjustableVoltage(unsigned int channel, unsigned int voltage)
-{
-    if (channel != 0u || voltage <= 1u)
-        return false;
-    return m_device.control("PJ", voltage);
-}
-
-//------------------------------------------------------------------------------
-bool Power::setAdjustableEnabled(unsigned channel, bool enabled)
-{
-    if (channel != 0u)
-        return false;
-    return m_device.control("PJ", enabled);
-}
-
-//------------------------------------------------------------------------------
-bool Power::doCyclePower()
-{
-    // Query which ports are currently on.
-    if (!m_device.query(m_powerStatus))
-        return false;
-
-    // Turn off all power ports
-    bool ok = true;
-    for (unsigned channel = 0; channel < m_config.powerPortCount; ++channel)
-        ok = setPowerEnabled(channel, false) && ok;
-
-    // Turn off all adjustable voltage ports
-    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
-        ok = setAdjustableEnabled(channel, false) && ok;
-
-    // Delay. Suspending the thread isn't pretty, but it has the advantage of
-    // preventing the client from altering the port states while a power cycle
-    // is in progress.
-    usleep(m_config.powerCycleMsDelay * 1000u);
-
-    // Turn on only the power ports that were previously on.
-    for (unsigned channel = 0; channel < m_config.powerPortCount; ++channel)
-    {
-        if (m_powerStatus.portOn[channel])
-            ok = setPowerEnabled(channel, true) && ok;
-    }
-
-    // Turn on only the adjustable voltage ports that were previously on.
-    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
-    {
-        if (m_powerStatus.adjustableOn[channel])
-            ok = setAdjustableEnabled(channel, true) && ok;
-    }
-
-    return ok;
-}
-
-//------------------------------------------------------------------------------
-void Power::updatePowerOnBoot()
-{
-    struct PowerOnBoot
-    {
-        std::vector<bool> on;
-
-        PowerOnBoot(const Config &config) : on(config.powerPortCount + config.adjusters.size()) {}
-
-        constexpr const char *opcode() { return "PS"; }
-
-        void parse(Parser &in)
-        {
-            // Response: PS:<1><mask>
-            std::string mask;
-            in >> mask;
-            if (mask.size() != on.size() + 1)
-                return in.fail("invalid mask in response");
-            auto digit = ++mask.begin();
-            for (auto flag : on)
-                flag = *digit++ != '0';
-        }
-    };
-
-    PowerOnBoot info(m_config);
-    bool ok = m_device.query(info);
-
-    if (ok)
-    {
-        unsigned channel = 0;
-        for (auto state : info.on)
-            m_powerOnBoot[channel].setState(state ? ISS_ON : ISS_OFF);
-    }
-
-    m_powerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
-    m_powerOnBoot.apply();
 }
 
 //------------------------------------------------------------------------------
@@ -986,65 +1043,9 @@ void Power::updatePwm()
 }
 
 //------------------------------------------------------------------------------
-bool Power::updatePowerPortStatus()
+bool Power::SetUSBPort(size_t port, bool enabled)
 {
-    if (auto outcome = m_device.poll(m_powerStatus); outcome.has_value())
-        return *outcome;
-
-    if (m_config.powerPortCount > 0)
-        updateSwitches(PowerChannelsSP, m_powerStatus.portOn);
-
-    if (!m_config.adjusters.empty())
-        updateSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
-
-    if (m_config.dewHeaterCount > 0)
-        updateNumbers(DewChannelDutyCycleNP, m_powerStatus.dewLevel);
-
-    return true;
-}
-
-//------------------------------------------------------------------------------
-void Power::updateAdjusterStatus()
-{
-    if (m_config.adjusters.empty())
-        return;
-
-    if (auto outcome = m_device.poll(m_adjusterStatus); outcome.has_value())
-        return;
-
-    // updatePowerPortStatus() already updates the adjustable on/off states
-    updateNumbers(VariableChannelVoltsNP, m_adjusterStatus.voltage);
-}
-
-//------------------------------------------------------------------------------
-void Power::updatePowerReadings()
-{
-    struct PowerReadings
-    {
-        std::array<float, N_POWER_SENSORS> values = {0};
-
-        constexpr const char *opcode() { return "VR"; }
-
-        void parse(Parser &in)
-        {
-            // Response: VR:<volts>:<amps>:<watts>
-            float volts = 0;
-            float amps = 0;
-            in >> volts >> amps;
-            values.at(SENSOR_VOLTAGE) = volts;
-            values.at(SENSOR_CURRENT) = amps;
-
-            // The watts reading from the device is in integer format, so it is instead
-            // calculated here using the P=VI formula for greater precision.
-            values.at(SENSOR_POWER) = volts * amps;
-        }
-    };
-
-    PowerReadings info;
-    if (auto outcome = m_device.poll(info); outcome.has_value())
-        return;
-
-    updateNumbers(PowerSensorsNP, info.values);
+    return m_device.control({"U", port}, enabled);
 }
 
 //------------------------------------------------------------------------------
