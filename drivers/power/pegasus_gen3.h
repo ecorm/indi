@@ -45,6 +45,10 @@
 namespace PegasusAstro
 {
 
+//==============================================================================
+// Device Communications
+//==============================================================================
+
 //------------------------------------------------------------------------------
 class Opcode
 {
@@ -303,7 +307,7 @@ class Link
         }
 
         template <typename T>
-        std::optional<bool> query(T &status)
+        bool query(T &status)
         {
             Message response = request(Message(status.opcode()));
             if (!response.ok())
@@ -314,7 +318,7 @@ class Link
             if (!check(fields))
                 return false;
 
-            return std::nullopt;
+            return true;
         }
 
         template <typename T>
@@ -352,6 +356,12 @@ class Link
         Tty *m_tty{nullptr};
 };
 
+
+//==============================================================================
+// Device Context
+//==============================================================================
+
+//-----------------------------------------------------------------------------
 class IDeviceContextProvider
 {
     public:
@@ -361,6 +371,7 @@ class IDeviceContextProvider
         virtual const char *getName() const = 0;
 };
 
+//-----------------------------------------------------------------------------
 class DeviceContext
 {
     public:
@@ -395,16 +406,21 @@ class DeviceContext
         }
 
         template <typename T>
-        std::optional<bool> query(T &status) { return m_link->query(status); }
+        bool query(T &status) { return m_link->query(status); }
 
         template <typename T>
-        std::optional<bool> poll(T &status) { return m_link->query(status); }
+        std::optional<bool> poll(T &status) { return m_link->poll(status); }
 
     private:
         INDI::DefaultDevice *m_base = nullptr;
         IDeviceContextProvider *m_provider = nullptr;
         Link* m_link = nullptr;
 };
+
+
+//==============================================================================
+// ISNewSwitch/ISNewNumber/ISNewText Event Parameter Bundles
+//==============================================================================
 
 struct SwitchEvent
 {
@@ -477,6 +493,7 @@ class Power : public INDI::PowerInterface
 
         void init();
         void updateProperties(bool connected);
+        void updatePowerOnBoot();
         void save(FILE *fp);
         bool onSwitch(SwitchEvent& ev);
         bool onNumber(NumberEvent& ev);

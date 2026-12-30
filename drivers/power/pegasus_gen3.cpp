@@ -573,7 +573,7 @@ bool Power::SetVariablePort(size_t port, bool enabled, double voltage)
     // Query the existing voltage before changing it.
     std::optional<unsigned> currentVoltage;
     std::optional<bool> currentEnabled;
-    if (auto outcome = m_device.query(m_adjusterStatus); !outcome.has_value())
+    if (m_device.query(m_adjusterStatus))
     {
         currentVoltage = m_adjusterStatus.voltage.at(port);
         currentEnabled = m_adjusterStatus.on.at(port);
@@ -642,6 +642,8 @@ void Power::updateProperties(bool connected)
         m_device.defineProperty(m_powerOnBoot);
         m_device.defineProperty(m_globalAutoDewAggr);
         m_device.defineProperty(m_perPortAutoDewAggr);
+
+        updatePowerOnBoot();
     }
     else
     {
@@ -654,9 +656,46 @@ void Power::updateProperties(bool connected)
 }
 
 //------------------------------------------------------------------------------
+void Power::updatePowerOnBoot()
+{
+    struct PowerOnBoot
+    {
+        std::vector<bool> on;
+
+        PowerOnBoot(const Config &config) : on(config.powerPortCount + config.adjusters.size()) {}
+
+        constexpr const char *opcode() { return "PS"; }
+
+        void parse(Parser &in)
+        {
+            // Response: PS:<1><mask>
+            std::string mask;
+            in >> mask;
+            if (mask.size() != on.size() + 1)
+                return in.fail("invalid mask in response");
+            auto digit = ++mask.begin();
+            for (auto flag : on)
+                flag = *digit++ != '0';
+        }
+    };
+
+    PowerOnBoot info(m_config);
+    bool ok = m_device.query(info);
+
+    if (ok)
+    {
+        unsigned channel = 0;
+        for (auto state : info.on)
+            m_powerOnBoot[channel].setState(state ? ISS_ON : ISS_OFF);
+    }
+
+    m_powerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_powerOnBoot.apply();
+}
+
+//------------------------------------------------------------------------------
 void Power::save(FILE *fp)
 {
-    m_powerOnBoot.save(fp);
     m_globalAutoDewAggr.save(fp);
     m_perPortAutoDewAggr.save(fp);
 
@@ -718,7 +757,6 @@ void Power::initPowerInterface()
         PI::VariableChannelVoltsNP[channel].setFormat(config.format);
     }
 
-
     // Populate PI::USBPortLabelsTP with custom labels
     for (unsigned channel = 0; channel < m_config.usbPortCount; ++channel)
         PI::USBPortLabelsTP[channel].setLabel("USB Port " + std::to_string(channel + 1));
@@ -727,7 +765,6 @@ void Power::initPowerInterface()
 //------------------------------------------------------------------------------
 void Power::initPowerOnBoot()
 {
-    // TODO: Initialize states with PS command result
     unsigned channel = 0;
 
     for (unsigned i = 1; i <= m_config.powerPortCount; ++i)
@@ -742,8 +779,7 @@ void Power::initPowerOnBoot()
         m_powerOnBoot[channel++].fill("VARIABLE_PORT_" + port, "Adjustable Voltage Port " + port, ISS_ON);
     }
 
-    if (channel > 0)
-        m_powerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+    m_powerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 }
 
 //------------------------------------------------------------------------------
@@ -859,8 +895,8 @@ bool Power::setAdjustableEnabled(unsigned channel, bool enabled)
 bool Power::doCyclePower()
 {
     // Query which ports are currently on.
-    if (auto outcome = m_device.query(m_powerStatus); outcome.has_value())
-        return *outcome;
+    if (!m_device.query(m_powerStatus))
+        return false;
 
     // Turn off all power ports
     bool ok = true;
@@ -1309,7 +1345,7 @@ void System::updateFirmwareVersion()
     };
 
     Firmware info;
-    if (auto outcome = m_device.query(info); outcome.has_value())
+    if (!m_device.query(info))
         return;
 
     LOGF_INFO("Detected firmware %s", info.version.c_str());
