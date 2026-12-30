@@ -1,7 +1,9 @@
 /*******************************************************************************
   Copyright(c) 2027 Emile Cormier. All rights reserved.
 
-  Common facilities for communicating with Pegasus power box devices.
+  Common driver code for Pegasus Gen 3 power boxes.
+
+  This is a derivative work of the pegasus_upb3 driver by Jasem Mutlaq.
 
   This program is free software; you can redistribute it and/or modify it
   under the terms of the GNU General Public License as published by the Free
@@ -34,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "defaultdevice.h"
 #include "indicom.h"
 #include "indifocuserinterface.h"
 #include "indipowerinterface.h"
@@ -452,8 +455,6 @@ struct PowerConfig
     uint16_t powerCycleMsDelay = 1000;
     unsigned dewHeaterCount = 0;
     unsigned usbPortCount = 0;
-    bool hasPerPortCurrent = false;
-    bool hasOvervoltageProtection = false;
 
     uint32_t capabilities() const;
 };
@@ -614,6 +615,71 @@ class System
         INDI::PropertyNumber m_consumption{kConsumptionItemCount};
         INDI::PropertySwitch m_reboot{1};
         DeviceContext m_device;
+};
+
+
+//======================================================================
+// Composite Device
+//======================================================================
+
+//------------------------------------------------------------------------------
+struct DeviceConfig
+{
+    std::string sku;
+    uint16_t driverVersionMajor = 0;
+    std::uint16_t driverVersionMinor = 0;
+    PowerConfig power;
+};
+
+//------------------------------------------------------------------------------
+class Device : public INDI::DefaultDevice
+{
+    public:
+        using Config = DeviceConfig;
+
+        explicit Device(const Config& config);
+
+    protected:
+        virtual bool initProperties() override;
+        virtual bool updateProperties() override;
+        virtual bool ISNewSwitch(const char *dev, const char *name, ISState *states, char *names[], int n) override;
+        virtual bool ISNewNumber(const char *dev, const char *name, double values[], char *names[], int n) override;
+        virtual bool ISNewText(const char *dev, const char *name, char *texts[], char *names[], int n) override;
+        const char *getDefaultName() override;
+        virtual bool saveConfigItems(FILE *fp) override;
+        virtual void TimerHit() override;
+
+    private:
+        class ContextProvider : public IDeviceContextProvider
+        {
+            public:
+                explicit ContextProvider(Device *device) : m_device(device) {}
+
+            private:
+                void defineProperty(INDI::Property &p) override { m_device->defineProperty(p); }
+                void deleteProperty(INDI::Property &p) override { m_device->deleteProperty(p); }
+                void saveConfig(INDI::Property &p) override { m_device->saveConfig(p); }
+                const char *getName() const override { return m_device->getDeviceName(); }
+
+                Device* m_device = nullptr;
+        };
+
+        bool handshake();
+
+        Config m_config;
+        std::string m_deviceName;
+        ContextProvider m_contextProvider;
+        std::optional<Tty> m_tty;
+        Link m_link;
+        Connection::Serial *m_serialConnection = nullptr;
+        bool m_setupComplete = false;
+
+        Power m_power;
+        Focuser m_focuser;
+        Weather m_weather;
+        System m_system;
+
+        friend class ContextProvider;
 };
 
 } // namespace PegasusAstro

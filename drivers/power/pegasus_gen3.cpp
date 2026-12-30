@@ -1,7 +1,9 @@
 /*******************************************************************************
   Copyright(c) 2027 Emile Cormier. All rights reserved.
 
-  Common facilities for communicating with Pegasus power box devices.
+  Common driver code for Pegasus Gen 3 power boxes.
+
+  This is a derivative work of the pegasus_upb3 driver by Jasem Mutlaq.
 
   This program is free software; you can redistribute it and/or modify it
   under the terms of the GNU General Public License as published by the Free
@@ -25,10 +27,15 @@
 #include "pegasus_gen3.h"
 
 #include <charconv>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <string>
+#include <vector>
+
 #include <termios.h>
 
+#include "connectionplugins/connectionserial.h"
 #include "indilogger.h"
 
 namespace PegasusAstro
@@ -473,10 +480,6 @@ uint32_t PowerConfig::capabilities() const
         caps |= PI::POWER_HAS_VARIABLE_OUT;
     if (usbPortCount > 0)
         caps |= PI::POWER_HAS_USB_TOGGLE;
-    if (hasPerPortCurrent)
-        caps |= PI::POWER_HAS_PER_PORT_CURRENT;
-    if (hasOvervoltageProtection)
-        caps |= PI::POWER_HAS_OVER_VOLTAGE_PROTECTION;
 
     return caps;
 }
@@ -1339,5 +1342,177 @@ void System::updateConsumption()
     updateNumbers(m_consumption, info.stats);
     updateText(m_firmware, info.uptime, kUptime);
 }
+
+
+//==============================================================================
+// Device
+//==============================================================================
+
+//------------------------------------------------------------------------------
+Device::Device(const Config &config) :
+    INDI::DefaultDevice(),
+    m_config(config),
+    m_deviceName("Pegasus " + config.sku),
+    m_contextProvider(this),
+    m_power(DeviceContext{this, m_contextProvider, m_link}, config.power),
+    m_focuser(DeviceContext{this, m_contextProvider, m_link}),
+    m_weather(DeviceContext{this, m_contextProvider, m_link}),
+    m_system(DeviceContext{this, m_contextProvider, m_link})
+{
+    setVersion(config.driverVersionMajor, config.driverVersionMinor);
+
+    // Uncomment to give enough time for a debugger to attach before
+    // initialization code is run.
+    usleep(1000000);
+}
+
+//------------------------------------------------------------------------------
+const char * Device::getDefaultName()
+{
+    return m_deviceName.c_str();
+}
+
+//------------------------------------------------------------------------------
+bool Device::handshake()
+{
+    m_tty.emplace(m_serialConnection->getPortFD());
+    m_link.setDeviceName(getDeviceName());
+    m_link.connect(&m_tty.value());
+
+    Message response = m_link.request("P#");
+
+    // Check device identification
+    if (response.view().find("PPBADV3") == std::string_view::npos)
+    {
+        LOG_ERROR("Device not recognized as PPBADV3. Please check connection.");
+        return false;
+    }
+
+    m_setupComplete = false;
+    return true;
+}
+
+
+//------------------------------------------------------------------------------
+bool Device::ISNewSwitch(const char * dev, const char * name, ISState * states, char * names[], int n)
+{
+    if (dev && std::string_view(dev) == getDeviceName())
+    {
+        SwitchEvent event{dev, name, states, names, n};
+
+        if (m_power.onSwitch(event))
+            return true;
+        if (m_focuser.onSwitch(event))
+            return true;
+        if (m_system.onSwitch(event))
+            return true;
+    }
+
+    return DefaultDevice::ISNewSwitch(dev, name, states, names, n);
+}
+
+//------------------------------------------------------------------------------
+bool Device::ISNewNumber(const char * dev, const char * name, double values[], char * names[], int n)
+{
+    if (dev && std::string_view(dev) == getDeviceName())
+    {
+        NumberEvent event{dev, name, values, names, n};
+
+        if (m_power.onNumber(event))
+            return true;
+        if (m_focuser.onNumber(event))
+            return true;
+        if (m_weather.onNumber(event))
+            return true;
+    }
+
+    return INDI::DefaultDevice::ISNewNumber(dev, name, values, names, n);
+}
+
+//------------------------------------------------------------------------------
+bool Device::ISNewText(const char * dev, const char * name, char * texts[], char * names[], int n)
+{
+    if (dev && std::string_view(dev) == getDeviceName())
+    {
+        TextEvent event{dev, name, texts, names, n};
+        if (m_power.onText(event)) // USB/Power labels
+            return true;
+    }
+
+    return INDI::DefaultDevice::ISNewText(dev, name, texts, names, n);
+}
+
+//------------------------------------------------------------------------------
+bool Device::saveConfigItems(FILE * fp)
+{
+    INDI::DefaultDevice::saveConfigItems(fp);
+    m_power.save(fp);
+    m_focuser.save(fp);
+    m_weather.save(fp);
+    return true;
+}
+
+//------------------------------------------------------------------------------
+void Device::TimerHit()
+{
+    if (!isConnected() || m_setupComplete == false)
+    {
+        SetTimer(getCurrentPollingPeriod());
+        return;
+    }
+
+    if (m_power.onTick())
+    {
+        m_focuser.onTick();
+        m_weather.onTick();
+        m_system.onTick();
+    }
+
+    SetTimer(getCurrentPollingPeriod());
+}
+
+//------------------------------------------------------------------------------
+bool Device::initProperties()
+{
+    INDI::DefaultDevice::initProperties();
+
+    setDriverInterface(AUX_INTERFACE | FOCUSER_INTERFACE | WEATHER_INTERFACE | POWER_INTERFACE);
+
+    addAuxControls();
+
+    m_power.init();
+    m_focuser.init();
+    m_weather.init();
+    m_system.init();
+
+    // Serial Connection
+    // TODO: Who deletes m_serialConnection?
+    m_serialConnection = new Connection::Serial(this);
+    m_serialConnection->registerHandshake([&]()
+    {
+        return handshake();
+    });
+    registerConnection(m_serialConnection);
+
+    return true;
+}
+
+//------------------------------------------------------------------------------
+bool Device::updateProperties()
+{
+    INDI::DefaultDevice::updateProperties();
+
+    bool connected = isConnected();
+
+    m_power.updateProperties(connected);
+    m_focuser.updateProperties(connected);
+    m_weather.updateProperties(connected);
+    m_system.updateProperties(connected);
+
+    m_setupComplete = isConnected();
+
+    return true;
+}
+
 
 } // namespace PegasusAstro
