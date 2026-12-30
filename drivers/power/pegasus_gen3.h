@@ -473,7 +473,7 @@ struct PowerConfig
         const char *format = "%.1f";
     };
 
-    unsigned powerPortCount = 0;
+    unsigned dcPortCount = 0;
     std::vector<AdjustableConfig> adjusters;
     uint16_t powerCycleMsDelay = 1000;
     unsigned dewHeaterCount = 0;
@@ -501,7 +501,7 @@ class Power : public INDI::PowerInterface
     private:
         struct PowerStatus
         {
-            std::vector<bool> portOn;
+            std::vector<bool> dcOn;
             std::vector<bool> adjustableOn;
             std::vector<unsigned> dewLevel;
 
@@ -538,12 +538,12 @@ class Power : public INDI::PowerInterface
 
         // DC Ports
         bool SetPowerPort(size_t port, bool enabled) override;
-        bool setPowerEnabled(unsigned channel, bool on);
+        bool setDcEnabled(unsigned channel, bool on);
 
         // Adjustable Ports
         bool SetVariablePort(size_t port, bool enabled, double voltage) override;
-        bool setAdjustableVoltage(unsigned channel, unsigned voltage);
-        bool setAdjustableEnabled(unsigned int channel, bool enabled);
+        bool setAdjusterVoltage(unsigned channel, unsigned voltage);
+        bool setAdjusterEnabled(unsigned int channel, bool enabled);
         void updateAdjusterStatus();
 
         // Power Cycle
@@ -581,10 +581,11 @@ class Power : public INDI::PowerInterface
         PowerStatus m_powerStatus;
         AdjusterStatus m_adjusterStatus;
         UsbStatus m_usbStatus;
-        INDI::PropertySwitch m_powerOnBoot;
+        INDI::PropertySwitch m_dcPowerOnBoot;
+        INDI::PropertySwitch m_adjusterPowerOnBoot;
         INDI::PropertyNumber m_globalAutoDewAggr{1};
         INDI::PropertyNumber m_perPortAutoDewAggr;
-        INDI::PropertyNumber m_pwmFrequency;
+        INDI::PropertyNumber m_pwmFrequency{1};
 };
 
 //------------------------------------------------------------------------------
@@ -717,6 +718,13 @@ class Device : public INDI::DefaultDevice
         };
 
         bool handshake();
+
+        // Uncomment to give enough time for a debugger to attach before
+        // initialization code is run.
+        struct Delay
+        {
+            Delay() {usleep(1000000);}
+        } m_delay;
 
         Config m_config;
         std::string m_deviceName;

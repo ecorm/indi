@@ -53,7 +53,7 @@ PPBADV3::Config PPBADV3::config()
     config.driverVersionMajor = 1;
     config.driverVersionMinor = 0;
 
-    config.power.powerPortCount    = 4;
+    config.power.dcPortCount       = 4;
     config.power.adjusters         = {{5, 19, 1, 12, "%.1f"}};
     config.power.powerCycleMsDelay = 1000;
     config.power.dewHeaterCount    = 2;

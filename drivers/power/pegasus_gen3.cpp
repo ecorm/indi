@@ -473,7 +473,7 @@ uint32_t PowerConfig::capabilities() const
 {
     uint32_t caps = PI::POWER_HAS_VOLTAGE_SENSOR | PI::POWER_HAS_OVERALL_CURRENT | PI::POWER_HAS_AUTO_DEW;
 
-    if (powerPortCount > 0)
+    if (dcPortCount > 0)
         caps |= PI::POWER_HAS_DC_OUT;
     if (dewHeaterCount > 0)
         caps |= PI::POWER_HAS_DEW_OUT;
@@ -492,7 +492,7 @@ uint32_t PowerConfig::capabilities() const
 
 //------------------------------------------------------------------------------
 Power::PowerStatus::PowerStatus(const PowerConfig &config)
-    : portOn(config.powerPortCount),
+    : dcOn(config.dcPortCount),
       adjustableOn(config.adjusters.size()),
       dewLevel(config.dewHeaterCount)
 {}
@@ -501,7 +501,7 @@ Power::PowerStatus::PowerStatus(const PowerConfig &config)
 void Power::PowerStatus::parse(Parser &in)
 {
     // Response: PA:<port1Pct>:<port2Pct>:<port3Pct>:<port4Pct>:<dew1Pct>:<dew2Pct>:<boostOnOff>
-    for (auto state : portOn)
+    for (auto state : dcOn)
         state = in.nextInteger() != 0;
     in >> dewLevel >> adjustableOn;
 }
@@ -540,9 +540,9 @@ Power::Power(DeviceContext device, const Config &config)
       m_powerStatus(config),
       m_adjusterStatus(config.adjusters.size()),
       m_usbStatus(config.usbPortCount),
-      m_powerOnBoot(config.powerPortCount + config.adjusters.size()),
-      m_perPortAutoDewAggr(config.dewHeaterCount),
-      m_pwmFrequency(1)
+      m_dcPowerOnBoot(config.dcPortCount),
+      m_adjusterPowerOnBoot(config.adjusters.size()),
+      m_perPortAutoDewAggr(config.dewHeaterCount)
 {}
 
 //------------------------------------------------------------------------------
@@ -561,7 +561,8 @@ void Power::updateProperties(bool connected)
 
     if (connected)
     {
-        m_device.defineProperty(m_powerOnBoot);
+        m_device.defineProperty(m_dcPowerOnBoot);
+        m_device.defineProperty(m_adjusterPowerOnBoot);
         m_device.defineProperty(m_globalAutoDewAggr);
         m_device.defineProperty(m_perPortAutoDewAggr);
         m_device.defineProperty(m_pwmFrequency);
@@ -571,7 +572,8 @@ void Power::updateProperties(bool connected)
     }
     else
     {
-        m_device.deleteProperty(m_powerOnBoot);
+        m_device.deleteProperty(m_dcPowerOnBoot);
+        m_device.deleteProperty(m_adjusterPowerOnBoot);
         m_device.deleteProperty(m_globalAutoDewAggr);
         m_device.deleteProperty(m_perPortAutoDewAggr);
         m_device.deleteProperty(m_pwmFrequency);
@@ -629,7 +631,7 @@ void Power::initPowerInterface()
     // Power Interface
     PI::SetCapability(m_config.capabilities() | POWER_HAS_POWER_CYCLE);
 
-    PI::initProperties(PI::POWER_TAB, m_config.powerPortCount, m_config.dewHeaterCount, m_config.adjusters.size(),
+    PI::initProperties(PI::POWER_TAB, m_config.dcPortCount, m_config.dewHeaterCount, m_config.adjusters.size(),
                        m_config.dewHeaterCount, m_config.usbPortCount);
 
     // Set Variable port labels and settings
@@ -655,8 +657,8 @@ bool Power::updatePowerPortStatus()
     if (auto outcome = m_device.poll(m_powerStatus); outcome.has_value())
         return *outcome;
 
-    if (m_config.powerPortCount > 0)
-        updateSwitches(PowerChannelsSP, m_powerStatus.portOn);
+    if (m_config.dcPortCount > 0)
+        updateSwitches(PowerChannelsSP, m_powerStatus.dcOn);
 
     if (!m_config.adjusters.empty())
         updateSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
@@ -670,11 +672,11 @@ bool Power::updatePowerPortStatus()
 //------------------------------------------------------------------------------
 bool Power::SetPowerPort(size_t port, bool enabled)
 {
-    return setPowerEnabled(port, enabled);
+    return setDcEnabled(port, enabled);
 }
 
 //------------------------------------------------------------------------------
-bool Power::setPowerEnabled(unsigned int channel, bool on)
+bool Power::setDcEnabled(unsigned channel, bool on)
 {
     return m_device.control({"P", channel}, on ? 100u : 0u);
 }
@@ -704,20 +706,20 @@ bool Power::SetVariablePort(size_t port, bool enabled, double voltage)
 
     bool ok = true;
     if (integralVolts != currentVoltage)
-        ok = setAdjustableVoltage(port, integralVolts);
+        ok = setAdjusterVoltage(port, integralVolts);
 
     // Don't proceed with enabling the port if setting the voltage failed.
     if (enabled && !ok)
         return false;
 
     if (enabled != currentEnabled)
-        ok = setAdjustableEnabled(port, enabled) && ok;
+        ok = setAdjusterEnabled(port, enabled) && ok;
 
     return ok;
 }
 
 //------------------------------------------------------------------------------
-bool Power::setAdjustableVoltage(unsigned int channel, unsigned int voltage)
+bool Power::setAdjusterVoltage(unsigned channel, unsigned voltage)
 {
     if (channel != 0u || voltage <= 1u)
         return false;
@@ -725,7 +727,7 @@ bool Power::setAdjustableVoltage(unsigned int channel, unsigned int voltage)
 }
 
 //------------------------------------------------------------------------------
-bool Power::setAdjustableEnabled(unsigned channel, bool enabled)
+bool Power::setAdjusterEnabled(unsigned channel, bool enabled)
 {
     if (channel != 0u)
         return false;
@@ -768,12 +770,12 @@ bool Power::doCyclePower()
 
     // Turn off all power ports
     bool ok = true;
-    for (unsigned channel = 0; channel < m_config.powerPortCount; ++channel)
-        ok = setPowerEnabled(channel, false) && ok;
+    for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
+        ok = setDcEnabled(channel, false) && ok;
 
     // Turn off all adjustable voltage ports
     for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
-        ok = setAdjustableEnabled(channel, false) && ok;
+        ok = setAdjusterEnabled(channel, false) && ok;
 
     // Delay. Suspending the thread isn't pretty, but it has the advantage of
     // preventing the client from altering the port states while a power cycle
@@ -781,17 +783,17 @@ bool Power::doCyclePower()
     usleep(m_config.powerCycleMsDelay * 1000u);
 
     // Turn on only the power ports that were previously on.
-    for (unsigned channel = 0; channel < m_config.powerPortCount; ++channel)
+    for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
     {
-        if (m_powerStatus.portOn[channel])
-            ok = setPowerEnabled(channel, true) && ok;
+        if (m_powerStatus.dcOn[channel])
+            ok = setDcEnabled(channel, true) && ok;
     }
 
     // Turn on only the adjustable voltage ports that were previously on.
     for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
     {
         if (m_powerStatus.adjustableOn[channel])
-            ok = setAdjustableEnabled(channel, true) && ok;
+            ok = setAdjusterEnabled(channel, true) && ok;
     }
 
     return ok;
@@ -841,21 +843,22 @@ void Power::initPowerOnBoot()
     // The switches need to be read-only and another momentary switch needs to
     // provided to save the port states as power-on-boot.
 
-    unsigned channel = 0;
-
-    for (unsigned i = 1; i <= m_config.powerPortCount; ++i)
+    for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
     {
-        std::string port = std::to_string(i);
-        m_powerOnBoot[channel++].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
+        std::string port = std::to_string(channel + 1);
+        m_dcPowerOnBoot[channel].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
     }
 
-    for (unsigned i = 1; i <= m_config.adjusters.size(); ++i)
+    m_dcPowerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+
+    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
     {
-        std::string port = std::to_string(i);
-        m_powerOnBoot[channel++].fill("VARIABLE_PORT_" + port, "Adjustable Voltage Port " + port, ISS_ON);
+        std::string port = std::to_string(channel + 1);
+        m_adjusterPowerOnBoot[channel].fill("VARIABLE_PORT_" + port, "Adjustable Voltage Port " + port, ISS_ON);
     }
 
-    m_powerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+    m_adjusterPowerOnBoot.fill(m_device.name(), "VARIABLE_POWER_ON_BOOT", "Power On Boot", VARIABLE_TAB,
+                               IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 }
 
 //------------------------------------------------------------------------------
@@ -863,21 +866,41 @@ bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 {
     // TODO: Read states upon connection
 
-    if (!m_powerOnBoot.isNameMatch(ev.propertyName))
+    bool matchesDc = m_dcPowerOnBoot.isNameMatch(ev.propertyName);
+    bool matchesAdjuster = m_adjusterPowerOnBoot.isNameMatch(ev.propertyName);
+
+    if (!matchesDc && !matchesAdjuster)
         return false;
 
     // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
     std::string mask("1");
-    for (int channel = 0; channel < ev.count; ++channel)
-        mask += (ev.states[channel] ? '1' : '0');
+
+    if (matchesDc)
+    {
+        for (int channel = 0; channel < ev.count; ++channel)
+            mask += (ev.states[channel] ? '1' : '0');
+
+        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+            mask += (m_adjusterPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
+
+    }
+    else
+    {
+        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
+            mask += (m_dcPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
+
+        for (int channel = 0; channel < ev.count; ++channel)
+            mask += (ev.states[channel] ? '1' : '0');
+    }
 
     bool ok = m_device.control("PS", mask);
 
-    m_powerOnBoot.update(ev.states, ev.names, ev.count);
-    m_powerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
-    m_powerOnBoot.apply();
+    INDI::PropertySwitch &property = matchesDc ? m_dcPowerOnBoot : m_adjusterPowerOnBoot;
+    property.update(ev.states, ev.names, ev.count);
+    property.setState(ok ? IPS_OK : IPS_ALERT);
+    property.apply();
+    m_device.saveConfig(property);
 
-    m_device.saveConfig(m_powerOnBoot);
     return true;
 }
 
@@ -888,7 +911,7 @@ void Power::updatePowerOnBoot()
     {
         std::vector<bool> on;
 
-        PowerOnBoot(const Config &config) : on(config.powerPortCount + config.adjusters.size()) {}
+        PowerOnBoot(const Config &config) : on(config.dcPortCount + config.adjusters.size()) {}
 
         constexpr const char *opcode() { return "PS"; }
 
@@ -910,13 +933,20 @@ void Power::updatePowerOnBoot()
 
     if (ok)
     {
-        unsigned channel = 0;
-        for (auto state : info.on)
-            m_powerOnBoot[channel].setState(state ? ISS_ON : ISS_OFF);
+        unsigned pos = 0;
+
+        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
+            m_dcPowerOnBoot[channel].setState(info.on[pos++] ? ISS_ON : ISS_OFF);
+
+        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+            m_adjusterPowerOnBoot[channel].setState(info.on[pos++] ? ISS_ON : ISS_OFF);
     }
 
-    m_powerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
-    m_powerOnBoot.apply();
+    m_dcPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_dcPowerOnBoot.apply();
+
+    m_adjusterPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_adjusterPowerOnBoot.apply();
 }
 
 //------------------------------------------------------------------------------
@@ -1453,10 +1483,6 @@ Device::Device(const Config &config) :
     m_system(DeviceContext{this, m_contextProvider, m_link})
 {
     setVersion(config.driverVersionMajor, config.driverVersionMinor);
-
-    // Uncomment to give enough time for a debugger to attach before
-    // initialization code is run.
-    usleep(1000000);
 }
 
 //------------------------------------------------------------------------------
