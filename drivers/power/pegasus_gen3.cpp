@@ -542,6 +542,7 @@ Power::Power(DeviceContext device, const Config &config)
       m_usbStatus(config.usbPortCount),
       m_dcPowerOnBoot(config.dcPortCount),
       m_adjusterPowerOnBoot(config.adjusters.size()),
+      m_usbPowerOnBoot(config.usbPortCount),
       m_perPortAutoDewAggr(config.dewHeaterCount)
 {}
 
@@ -552,6 +553,7 @@ void Power::init()
     initPowerOnBoot();
     initAutoDewSettings();
     initPwm();
+    initUsbPowerOnBoot();
 }
 
 //------------------------------------------------------------------------------
@@ -566,8 +568,10 @@ void Power::updateProperties(bool connected)
         m_device.defineProperty(m_globalAutoDewAggr);
         m_device.defineProperty(m_perPortAutoDewAggr);
         m_device.defineProperty(m_pwmFrequency);
+        m_device.defineProperty(m_usbPowerOnBoot);
 
         updatePowerOnBoot();
+        updateUsbPowerOnBoot();
         updatePwm();
     }
     else
@@ -577,6 +581,7 @@ void Power::updateProperties(bool connected)
         m_device.deleteProperty(m_globalAutoDewAggr);
         m_device.deleteProperty(m_perPortAutoDewAggr);
         m_device.deleteProperty(m_pwmFrequency);
+        m_device.deleteProperty(m_usbPowerOnBoot);
     }
 }
 
@@ -593,6 +598,8 @@ void Power::save(FILE *fp)
 bool Power::onSwitch(SwitchEvent &ev)
 {
     if (processSwitchForPowerOnBoot(ev))
+        return true;
+    if (processSwitchForUsbPowerOnBoot(ev))
         return true;
     return PI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
 }
@@ -748,6 +755,116 @@ void Power::updateAdjusterStatus()
 }
 
 //------------------------------------------------------------------------------
+void Power::initPowerOnBoot()
+{
+    // TODO: For UPBv3, the 'PS' command stores the current port states to FRAM.
+    // The switches need to be read-only and another momentary switch needs to
+    // provided to save the port states as power-on-boot.
+
+    for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
+    {
+        std::string port = std::to_string(channel + 1);
+        m_dcPowerOnBoot[channel].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
+    }
+
+    m_dcPowerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+
+    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+    {
+        std::string port = std::to_string(channel + 1);
+        m_adjusterPowerOnBoot[channel].fill("VARIABLE_PORT_" + port, "Adjustable Voltage Port " + port, ISS_ON);
+    }
+
+    m_adjusterPowerOnBoot.fill(m_device.name(), "VARIABLE_POWER_ON_BOOT", "Power On Boot", VARIABLE_TAB,
+                               IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+}
+
+//------------------------------------------------------------------------------
+bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
+{
+    bool matchesDc = m_dcPowerOnBoot.isNameMatch(ev.propertyName);
+    bool matchesAdjuster = m_adjusterPowerOnBoot.isNameMatch(ev.propertyName);
+
+    if (!matchesDc && !matchesAdjuster)
+        return false;
+
+    // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
+    std::string mask("1");
+
+    if (matchesDc)
+    {
+        for (int channel = 0; channel < ev.count; ++channel)
+            mask += (ev.states[channel] ? '1' : '0');
+
+        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+            mask += (m_adjusterPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
+
+    }
+    else
+    {
+        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
+            mask += (m_dcPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
+
+        for (int channel = 0; channel < ev.count; ++channel)
+            mask += (ev.states[channel] ? '1' : '0');
+    }
+
+    bool ok = m_device.control("PS", mask);
+
+    INDI::PropertySwitch &property = matchesDc ? m_dcPowerOnBoot : m_adjusterPowerOnBoot;
+    property.update(ev.states, ev.names, ev.count);
+    property.setState(ok ? IPS_OK : IPS_ALERT);
+    property.apply();
+
+    return true;
+}
+
+//------------------------------------------------------------------------------
+void Power::updatePowerOnBoot()
+{
+    struct PowerOnBoot
+    {
+        std::vector<bool> on;
+
+        PowerOnBoot(const Config &config) : on(config.dcPortCount + config.adjusters.size()) {}
+
+        constexpr const char *opcode() { return "PS"; }
+
+        void parse(Parser &in)
+        {
+            // Response: PS:1<P1><P2><P3><P4><Boost>
+            std::string mask;
+            in >> mask;
+            if (mask.size() != on.size() + 1)
+                return in.fail("invalid mask in response");
+            auto digit = ++mask.begin();
+            for (auto flag : on)
+                flag = *digit++ != '0';
+        }
+    };
+
+    PowerOnBoot info(m_config);
+    bool ok = m_device.query(info);
+
+    if (ok)
+    {
+        unsigned pos = 0;
+
+        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
+            m_dcPowerOnBoot[channel].setState(info.on[pos++] ? ISS_ON : ISS_OFF);
+
+        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+            m_adjusterPowerOnBoot[channel].setState(info.on[pos++] ? ISS_ON : ISS_OFF);
+    }
+
+    m_dcPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_dcPowerOnBoot.apply();
+
+    m_adjusterPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_adjusterPowerOnBoot.apply();
+}
+
+//------------------------------------------------------------------------------
 bool Power::CyclePower()
 {
     LOG_INFO("Cycling power ports...");
@@ -834,119 +951,6 @@ void Power::updatePowerReadings()
         return;
 
     updateNumbers(PowerSensorsNP, info.values);
-}
-
-//------------------------------------------------------------------------------
-void Power::initPowerOnBoot()
-{
-    // TODO: For UPBv3, the 'PS' command stores the current port states to FRAM.
-    // The switches need to be read-only and another momentary switch needs to
-    // provided to save the port states as power-on-boot.
-
-    for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
-    {
-        std::string port = std::to_string(channel + 1);
-        m_dcPowerOnBoot[channel].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
-    }
-
-    m_dcPowerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
-
-    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
-    {
-        std::string port = std::to_string(channel + 1);
-        m_adjusterPowerOnBoot[channel].fill("VARIABLE_PORT_" + port, "Adjustable Voltage Port " + port, ISS_ON);
-    }
-
-    m_adjusterPowerOnBoot.fill(m_device.name(), "VARIABLE_POWER_ON_BOOT", "Power On Boot", VARIABLE_TAB,
-                               IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
-}
-
-//------------------------------------------------------------------------------
-bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
-{
-    // TODO: Read states upon connection
-
-    bool matchesDc = m_dcPowerOnBoot.isNameMatch(ev.propertyName);
-    bool matchesAdjuster = m_adjusterPowerOnBoot.isNameMatch(ev.propertyName);
-
-    if (!matchesDc && !matchesAdjuster)
-        return false;
-
-    // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
-    std::string mask("1");
-
-    if (matchesDc)
-    {
-        for (int channel = 0; channel < ev.count; ++channel)
-            mask += (ev.states[channel] ? '1' : '0');
-
-        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
-            mask += (m_adjusterPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
-
-    }
-    else
-    {
-        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
-            mask += (m_dcPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
-
-        for (int channel = 0; channel < ev.count; ++channel)
-            mask += (ev.states[channel] ? '1' : '0');
-    }
-
-    bool ok = m_device.control("PS", mask);
-
-    INDI::PropertySwitch &property = matchesDc ? m_dcPowerOnBoot : m_adjusterPowerOnBoot;
-    property.update(ev.states, ev.names, ev.count);
-    property.setState(ok ? IPS_OK : IPS_ALERT);
-    property.apply();
-    m_device.saveConfig(property);
-
-    return true;
-}
-
-//------------------------------------------------------------------------------
-void Power::updatePowerOnBoot()
-{
-    struct PowerOnBoot
-    {
-        std::vector<bool> on;
-
-        PowerOnBoot(const Config &config) : on(config.dcPortCount + config.adjusters.size()) {}
-
-        constexpr const char *opcode() { return "PS"; }
-
-        void parse(Parser &in)
-        {
-            // Response: PS:<1><mask>
-            std::string mask;
-            in >> mask;
-            if (mask.size() != on.size() + 1)
-                return in.fail("invalid mask in response");
-            auto digit = ++mask.begin();
-            for (auto flag : on)
-                flag = *digit++ != '0';
-        }
-    };
-
-    PowerOnBoot info(m_config);
-    bool ok = m_device.query(info);
-
-    if (ok)
-    {
-        unsigned pos = 0;
-
-        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
-            m_dcPowerOnBoot[channel].setState(info.on[pos++] ? ISS_ON : ISS_OFF);
-
-        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
-            m_adjusterPowerOnBoot[channel].setState(info.on[pos++] ? ISS_ON : ISS_OFF);
-    }
-
-    m_dcPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
-    m_dcPowerOnBoot.apply();
-
-    m_adjusterPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
-    m_adjusterPowerOnBoot.apply();
 }
 
 //------------------------------------------------------------------------------
@@ -1079,6 +1083,22 @@ bool Power::SetUSBPort(size_t port, bool enabled)
 }
 
 //------------------------------------------------------------------------------
+void Power::initUsbPowerOnBoot()
+{
+    // TODO: For UPBv3, the 'US' command stores the current port states to FRAM.
+    // The switches need to be read-only and another momentary switch needs to
+    // provided to save the port states as power-on-boot.
+
+    for (unsigned channel = 0; channel < m_config.usbPortCount; ++channel)
+    {
+        std::string port = std::to_string(channel + 1);
+        m_usbPowerOnBoot[channel].fill("USB_PORT_" + port, "USB Port " + port, ISS_ON);
+    }
+
+    m_usbPowerOnBoot.fill(m_device.name(), "USB_POWER_ON_BOOT", "Power On Boot", USB_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+}
+
+//------------------------------------------------------------------------------
 void Power::updateUsbStatus()
 {
     // TODO: UPB3 code remarks that "USB data may not always be available".
@@ -1091,6 +1111,64 @@ void Power::updateUsbStatus()
 
     updateSwitches(PI::USBPortSP, m_usbStatus.on);
     return;
+}
+
+//------------------------------------------------------------------------------
+bool Power::processSwitchForUsbPowerOnBoot(SwitchEvent &ev)
+{
+    if (!m_usbPowerOnBoot.isNameMatch(ev.propertyName))
+        return false;
+
+    // US command takes a decimal digit bit mask: 1<U1><U2><U3><U4><U5><U6>
+    std::string mask("1");
+
+    for (int channel = 0; channel < ev.count; ++channel)
+        mask += (ev.states[channel] ? '1' : '0');
+
+    bool ok = m_device.control("US", mask);
+
+    m_usbPowerOnBoot.update(ev.states, ev.names, ev.count);
+    m_usbPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_usbPowerOnBoot.apply();
+
+    return true;
+}
+
+//------------------------------------------------------------------------------
+void Power::updateUsbPowerOnBoot()
+{
+    struct UsbPowerOnBoot
+    {
+        std::vector<bool> on;
+
+        UsbPowerOnBoot(const Config &config) : on(config.usbPortCount) {}
+
+        constexpr const char *opcode() { return "US"; }
+
+        void parse(Parser &in)
+        {
+            // Response: US:1<U1><U2><U3><U4><U5><U6>
+            std::string mask;
+            in >> mask;
+            if (mask.size() != on.size() + 1)
+                return in.fail("invalid mask in response");
+            auto digit = ++mask.begin();
+            for (auto flag : on)
+                flag = *digit++ != '0';
+        }
+    };
+
+    UsbPowerOnBoot info(m_config);
+    bool ok = m_device.query(info);
+
+    if (ok)
+    {
+        for (unsigned channel = 0; channel < m_config.usbPortCount; ++channel)
+            m_usbPowerOnBoot[channel].setState(info.on[channel] ? ISS_ON : ISS_OFF);
+    }
+
+    m_usbPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_usbPowerOnBoot.apply();
 }
 
 

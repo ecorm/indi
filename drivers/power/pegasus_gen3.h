@@ -546,6 +546,11 @@ class Power : public INDI::PowerInterface
         bool setAdjusterEnabled(unsigned int channel, bool enabled);
         void updateAdjusterStatus();
 
+        // Power On Boot
+        void initPowerOnBoot();
+        bool processSwitchForPowerOnBoot(SwitchEvent& ev);
+        void updatePowerOnBoot();
+
         // Power Cycle
         bool CyclePower() override;
         bool doCyclePower();
@@ -555,11 +560,6 @@ class Power : public INDI::PowerInterface
 
         // Power Readings
         void updatePowerReadings();
-
-        // Power On Boot
-        void initPowerOnBoot();
-        bool processSwitchForPowerOnBoot(SwitchEvent& ev);
-        void updatePowerOnBoot();
 
         // Dew Heaters
         bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
@@ -574,7 +574,10 @@ class Power : public INDI::PowerInterface
 
         // USB Ports
         bool SetUSBPort(size_t port, bool enabled) override;
+        void initUsbPowerOnBoot();
         void updateUsbStatus();
+        bool processSwitchForUsbPowerOnBoot(SwitchEvent& ev);
+        void updateUsbPowerOnBoot();
 
         Config m_config;
         DeviceContext m_device;
@@ -583,6 +586,7 @@ class Power : public INDI::PowerInterface
         UsbStatus m_usbStatus;
         INDI::PropertySwitch m_dcPowerOnBoot;
         INDI::PropertySwitch m_adjusterPowerOnBoot;
+        INDI::PropertySwitch m_usbPowerOnBoot;
         INDI::PropertyNumber m_globalAutoDewAggr{1};
         INDI::PropertyNumber m_perPortAutoDewAggr;
         INDI::PropertyNumber m_pwmFrequency{1};
