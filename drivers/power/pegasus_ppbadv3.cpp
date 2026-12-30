@@ -186,12 +186,41 @@ bool updateTexts(P &prop, const Range &texts, IPState status = IPS_OK)
 
 
 //==============================================================================
+// PowerConfig
+//==============================================================================
+
+uint32_t PowerConfig::capabilities() const
+{
+    uint32_t caps = 0;
+
+    if (powerPortCount > 0)
+        caps |= PI::POWER_HAS_DC_OUT;
+    if (dewHeaterCount > 0)
+        caps |= PI::POWER_HAS_DEW_OUT;
+    if (adjusters.size() > 0)
+        caps |= PI::POWER_HAS_VARIABLE_OUT;
+    if (usbPortCount > 0)
+        caps |= PI::POWER_HAS_USB_TOGGLE;
+    if (hasPowerReadings)
+        caps |= (PI::POWER_HAS_VOLTAGE_SENSOR | PI::POWER_HAS_OVERALL_CURRENT);
+    if (hasPerPortCurrent)
+        caps |= PI::POWER_HAS_PER_PORT_CURRENT;
+    if (hasAutoDew)
+        caps |= PI::POWER_HAS_AUTO_DEW;
+    if (hasOvervoltageProtection)
+        caps |= PI::POWER_HAS_OVER_VOLTAGE_PROTECTION;
+
+    return caps;
+}
+
+
+//==============================================================================
 // Power
 //==============================================================================
 
 Power::PowerStatus::PowerStatus(const PowerConfig &config)
     : portOn(config.powerPortCount),
-      adjustableOn(config.adjusterCount),
+      adjustableOn(config.adjusters.size()),
       dewLevel(config.dewHeaterCount)
 {}
 
@@ -225,14 +254,14 @@ void Power::UsbStatus::parse(Parser &in)
     in >> on;
 }
 
-Power::Power(DeviceContext device, const PowerConfig &config)
+Power::Power(DeviceContext device, const Config &config)
     : INDI::PowerInterface(device.base()),
       m_config(config),
       m_device(device),
       m_powerStatus(config),
-      m_adjusterStatus(config.adjusterCount),
+      m_adjusterStatus(config.adjusters.size()),
       m_usbStatus(config.usbPortCount),
-      m_powerOnBoot(config.powerPortCount + config.adjusterCount),
+      m_powerOnBoot(config.powerPortCount + config.adjusters.size()),
       m_perPortAutoDewAggr(config.dewHeaterCount)
 {}
 
@@ -339,9 +368,15 @@ void Power::updateProperties(bool connected)
 
 void Power::save(FILE *fp)
 {
-    m_powerOnBoot.save(fp);
-    m_globalAutoDewAggr.save(fp);
-    m_perPortAutoDewAggr.save(fp);
+    if (m_config.powerPortCount + m_config.adjusters.size() > 0)
+        m_powerOnBoot.save(fp);
+
+    if (m_config.hasAutoDew)
+    {
+        m_globalAutoDewAggr.save(fp);
+        m_perPortAutoDewAggr.save(fp);
+    }
+
     PI::saveConfigItems(fp);
 }
 
@@ -378,28 +413,28 @@ bool Power::onTick()
 void Power::initPowerInterface()
 {
     // Power Interface
-    // TODO: Use port counts to determine capability flags
-    PI::SetCapability(POWER_HAS_DC_OUT | POWER_HAS_DEW_OUT | POWER_HAS_VARIABLE_OUT |
-                      POWER_HAS_VOLTAGE_SENSOR | POWER_HAS_OVERALL_CURRENT |
-                      POWER_HAS_LED_TOGGLE | POWER_HAS_AUTO_DEW | POWER_HAS_POWER_CYCLE | POWER_HAS_USB_TOGGLE);
+    PI::SetCapability(m_config.capabilities() | POWER_HAS_POWER_CYCLE);
 
-    PI::initProperties(PI::POWER_TAB, m_config.powerPortCount, m_config.dewHeaterCount, m_config.adjusterCount,
-                       m_config.dewHeaterCount, m_config.usbPortCount);
+    std::size_t autoDewPortCount = m_config.hasAutoDew == 0 ? 0 : m_config.dewHeaterCount;
+    PI::initProperties(PI::POWER_TAB, m_config.powerPortCount, m_config.dewHeaterCount, m_config.adjusters.size(),
+                       autoDewPortCount, m_config.usbPortCount);
 
-    // Set Variable port label
-    PI::VariableChannelLabelsTP[0].setLabel("Adj Out");
+    // Set Variable port labels and settings
+    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+    {
+        const auto &config = m_config.adjusters[channel];
+        std::string port = std::to_string(channel + 1);
+        PI::VariableChannelLabelsTP[channel].setLabel("Adj Out " + port);
+        PI::VariableChannelVoltsNP[channel].setMinMax(config.min, config.max);
+        PI::VariableChannelVoltsNP[channel].setValue(config.initial);
+        PI::VariableChannelVoltsNP[channel].setStep(config.step);
+        PI::VariableChannelVoltsNP[channel].setFormat(config.format);
+    }
 
-    // Set Variable port voltage range
-    // Port 0 = Buck-Boost (5-19V)
-    PI::VariableChannelVoltsNP[0].setMinMax(5, 19);
-    PI::VariableChannelVoltsNP[0].setValue(12);
-    PI::VariableChannelVoltsNP[0].setStep(1);
-    PI::VariableChannelVoltsNP[0].setFormat("%.1f");
 
     // Populate PI::USBPortLabelsTP with custom labels
-    std::size_t usbLabelCount = std::min(PI::USBPortLabelsTP.size(), std::size_t(m_config.usbPortCount));
-    for (unsigned i = 0; i < usbLabelCount; ++i)
-        PI::USBPortLabelsTP[i].setLabel("USB Port " + std::to_string(i + 1));
+    for (unsigned channel = 0; channel < m_config.usbPortCount; ++channel)
+        PI::USBPortLabelsTP[channel].setLabel("USB Port " + std::to_string(channel + 1));
 }
 
 void Power::initPowerOnBoot()
@@ -413,17 +448,21 @@ void Power::initPowerOnBoot()
         m_powerOnBoot[channel++].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
     }
 
-    for (unsigned i = 1; i <= m_config.adjusterCount; ++i)
+    for (unsigned i = 1; i <= m_config.adjusters.size(); ++i)
     {
         std::string port = std::to_string(i);
         m_powerOnBoot[channel++].fill("VARIABLE_PORT_" + port, "Adjustable Voltage Port " + port, ISS_ON);
     }
 
-    m_powerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
+    if (channel > 0)
+        m_powerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 }
 
 void Power::initAutoDewSettings()
 {
+    if (!m_config.hasAutoDew)
+        return;
+
     // Global
     m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
     m_globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
@@ -462,6 +501,9 @@ bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 
 bool Power::processNumberForAutoDew(NumberEvent &ev)
 {
+    if (!m_config.hasAutoDew)
+        return false;
+
     // Auto Dew Aggressiveness (Global)
     if (m_globalAutoDewAggr.isNameMatch(ev.propertyName))
     {
@@ -537,28 +579,26 @@ bool Power::doCyclePower()
         ok = setPowerEnabled(channel, false) && ok;
 
     // Turn off all adjustable voltage ports
-    for (unsigned channel = 0; channel < m_config.adjusterCount; ++channel)
+    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
         ok = setAdjustableEnabled(channel, false) && ok;
 
     // Delay. Suspending the thread isn't pretty, but it has the advantage of
-    // preventing the client from altering the port states while the power
-    // cycle is in progress.
-    usleep(500000); // 500ms
+    // preventing the client from altering the port states while a power cycle
+    // is in progress.
+    usleep(m_config.powerCycleMsDelay * 1000u);
 
     // Turn on only the power ports that were previously on.
-    unsigned channel = 0;
-    for (bool on : m_powerStatus.portOn)
+    for (unsigned channel = 0; channel < m_config.powerPortCount; ++channel)
     {
-        if (on)
-            ok = setPowerEnabled(channel++, true) && ok;
+        if (m_powerStatus.portOn[channel])
+            ok = setPowerEnabled(channel, true) && ok;
     }
 
     // Turn on only the adjustable voltage ports that were previously on.
-    channel = 0;
-    for (bool on : m_powerStatus.adjustableOn)
+    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
     {
-        if (on)
-            ok = setAdjustableEnabled(channel++, true) && ok;
+        if (m_powerStatus.adjustableOn[channel])
+            ok = setAdjustableEnabled(channel, true) && ok;
     }
 
     return ok;
@@ -569,14 +609,23 @@ bool Power::updatePowerPortStatus()
     if (auto outcome = m_device.poll(m_powerStatus); outcome.has_value())
         return *outcome;
 
-    updateSwitches(PowerChannelsSP, m_powerStatus.portOn);
-    updateSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
-    updateNumbers(DewChannelDutyCycleNP, m_powerStatus.dewLevel);
+    if (m_config.powerPortCount > 0)
+        updateSwitches(PowerChannelsSP, m_powerStatus.portOn);
+
+    if (!m_config.adjusters.empty())
+        updateSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
+
+    if (m_config.dewHeaterCount > 0)
+        updateNumbers(DewChannelDutyCycleNP, m_powerStatus.dewLevel);
+
     return true;
 }
 
 void Power::updateAdjusterStatus()
 {
+    if (m_config.adjusters.empty())
+        return;
+
     if (auto outcome = m_device.poll(m_adjusterStatus); outcome.has_value())
         return;
 
@@ -586,6 +635,9 @@ void Power::updateAdjusterStatus()
 
 void Power::updatePowerReadings()
 {
+    if (!m_config.hasPowerReadings)
+        return;
+
     struct PowerReadings
     {
         std::array<float, N_POWER_SENSORS> values = {0};
@@ -617,6 +669,9 @@ void Power::updatePowerReadings()
 void Power::updateUsbStatus()
 {
     // TODO: UPB3 code remarks that "USB data may not always be available".
+
+    if (m_config.usbPortCount == 0)
+        return;
 
     if (auto outcome = m_device.poll(m_usbStatus); outcome.has_value())
         return;
@@ -987,7 +1042,7 @@ PPBADV3::PPBADV3() :
     m_system(DeviceContext{this, m_contextProvider, m_link})
 {
     setVersion(kDriverVersionMajor, kDriverVersionMinor);
-    // Uncomment to give enough time for debugger to attach before
+    // Uncomment to give enough time for a debugger to attach before
     // initialization code is run.
     // usleep(1000000);
 }
@@ -1102,10 +1157,15 @@ PowerConfig PPBADV3::powerConfig()
 {
     PowerConfig config;
 
-    config.powerPortCount = 4;
-    config.adjusterCount  = 1;
-    config.dewHeaterCount = 2;
-    config.usbPortCount   = 6;
+    config.powerPortCount           = 4;
+    config.adjusters                = {{5, 19, 1, 12, "%.1f"}};
+    config.powerCycleMsDelay        = 1000;
+    config.dewHeaterCount           = 2;
+    config.usbPortCount             = 6;
+    config.hasPowerReadings         = true;
+    config.hasPerPortCurrent        = false;
+    config.hasAutoDew               = true;
+    config.hasOvervoltageProtection = false;
 
     return config;
 }

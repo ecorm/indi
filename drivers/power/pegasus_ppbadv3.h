@@ -125,24 +125,42 @@ struct TextEvent
 };
 
 
-//======================================================================
+//==============================================================================
 // Components
-//======================================================================
+//==============================================================================
 
 //------------------------------------------------------------------------------
 struct PowerConfig
 {
+    struct AdjustableConfig
+    {
+        float min = 5;
+        float max = 12;
+        float step = 1;
+        float initial = 12;
+        const char *format = "%.1f";
+    };
+
     unsigned powerPortCount = 0;
-    unsigned adjusterCount = 0;
+    std::vector<AdjustableConfig> adjusters;
+    uint16_t powerCycleMsDelay = 1000;
     unsigned dewHeaterCount = 0;
     unsigned usbPortCount = 0;
+    bool hasPowerReadings = false;
+    bool hasPerPortCurrent = false;
+    bool hasAutoDew = false;
+    bool hasOvervoltageProtection = false;
+
+    uint32_t capabilities() const;
 };
 
 //------------------------------------------------------------------------------
 class Power : public INDI::PowerInterface
 {
     public:
-        Power(DeviceContext device, const PowerConfig& config);
+        using Config = PowerConfig;
+
+        Power(DeviceContext device, const Config& config);
 
         bool SetPowerPort(size_t port, bool enabled) override;
         bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
@@ -206,7 +224,7 @@ class Power : public INDI::PowerInterface
         void updateUsbStatus();
         const char *getDeviceName() const { return m_device.name(); }
 
-        PowerConfig m_config;
+        Config m_config;
         DeviceContext m_device;
         PowerStatus m_powerStatus;
         AdjusterStatus m_adjusterStatus;
