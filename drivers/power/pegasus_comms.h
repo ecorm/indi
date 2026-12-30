@@ -32,6 +32,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "indicom.h"
 
@@ -177,6 +178,8 @@ class Parser
 
         Parser &operator>>(bool &flag) { flag = nextFlag(); return *this; }
 
+        Parser &operator>>(std::vector<bool>::reference flag) { flag = nextFlag(); return *this; }
+
         template <typename T, std::enable_if_t<std::is_integral_v<T>, bool> = 0>
         Parser & operator>>(T &number)
         {
@@ -202,6 +205,23 @@ class Parser
         {
             for (auto &elem : array)
                 *this >> elem;
+            return *this;
+        }
+
+        template <typename T>
+        Parser &operator>>(std::vector<T> &vector)
+        {
+            if constexpr (std::is_same_v<T, bool>)
+            {
+                // vector<bool> returns a proxy object
+                for (auto elem : vector)
+                    *this >> elem;
+            }
+            else
+            {
+                for (auto &elem : vector)
+                    *this >> elem;
+            }
             return *this;
         }
 

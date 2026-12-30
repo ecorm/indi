@@ -32,6 +32,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 //------------------------------------------------------------------------------
 namespace Connection
@@ -129,10 +130,19 @@ struct TextEvent
 //======================================================================
 
 //------------------------------------------------------------------------------
+struct PowerConfig
+{
+    unsigned powerPortCount = 0;
+    unsigned adjusterCount = 0;
+    unsigned dewHeaterCount = 0;
+    unsigned usbPortCount = 0;
+};
+
+//------------------------------------------------------------------------------
 class Power : public INDI::PowerInterface
 {
     public:
-        explicit Power(DeviceContext device);
+        Power(DeviceContext device, const PowerConfig& config);
 
         bool SetPowerPort(size_t port, bool enabled) override;
         bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
@@ -151,8 +161,35 @@ class Power : public INDI::PowerInterface
         bool onTick();
 
     private:
-        struct PowerStatus;
-        struct AdjusterStatus;
+        struct PowerStatus
+        {
+            std::vector<bool> portOn;
+            std::vector<bool> adjustableOn;
+            std::vector<unsigned> dewLevel;
+
+            constexpr const char *opcode() { return "PA"; }
+            explicit PowerStatus(const PowerConfig &config);
+            void parse(Parser &in);
+        };
+
+        struct AdjusterStatus
+        {
+            std::vector<unsigned> voltage;
+            std::vector<bool> on;
+
+            constexpr const char *opcode() { return "AJ"; }
+            explicit AdjusterStatus(unsigned adjusterCount);
+            void parse(Parser &in);
+        };
+
+        struct UsbStatus
+        {
+            std::vector<bool> on;
+
+            constexpr const char *opcode() { return "UA"; }
+            explicit UsbStatus(unsigned usbCount);
+            void parse(Parser &in);
+        };
 
         void initPowerInterface();
         void initPowerOnBoot();
@@ -169,15 +206,14 @@ class Power : public INDI::PowerInterface
         void updateUsbStatus();
         const char *getDeviceName() const { return m_device.name(); }
 
-        static constexpr int kPowerPortCount = 4;
-        static constexpr int kAdjusterCount = 1;
-        static constexpr int kDewHeaterCount = 2;
-        static constexpr int kUsbPortCount = 6;
-
-        INDI::PropertySwitch m_powerOnBoot{kPowerPortCount + kAdjusterCount};
-        INDI::PropertyNumber globalAutoDewAggr{1};
-        INDI::PropertyNumber perPortAutoDewAggr{kDewHeaterCount};
+        PowerConfig m_config;
         DeviceContext m_device;
+        PowerStatus m_powerStatus;
+        AdjusterStatus m_adjusterStatus;
+        UsbStatus m_usbStatus;
+        INDI::PropertySwitch m_powerOnBoot;
+        INDI::PropertyNumber m_globalAutoDewAggr{1};
+        INDI::PropertyNumber m_perPortAutoDewAggr;
 };
 
 //------------------------------------------------------------------------------
@@ -284,6 +320,9 @@ class PPBADV3 : public INDI::DefaultDevice
     private:
         class ContextProvider : public IDeviceContextProvider
         {
+            public:
+                explicit ContextProvider(PPBADV3 *device) : m_device(device) {}
+
             private:
                 void defineProperty(INDI::Property &p) override { m_device->defineProperty(p); }
                 void deleteProperty(INDI::Property &p) override { m_device->deleteProperty(p); }
@@ -293,21 +332,23 @@ class PPBADV3 : public INDI::DefaultDevice
                 PPBADV3* m_device = nullptr;
         };
 
+        static PowerConfig powerConfig();
+
         bool handshake();
 
         static constexpr std::uint16_t kDriverVersionMajor = 1;
         static constexpr std::uint16_t kDriverVersionMinor = 0;
-
-        Power m_power;
-        Focuser m_focuser;
-        Weather m_weather;
-        System m_system;
 
         ContextProvider m_contextProvider;
         std::optional<Tty> m_tty;
         Link m_link;
         Connection::Serial *m_serialConnection = nullptr;
         bool m_setupComplete = false;
+
+        Power m_power;
+        Focuser m_focuser;
+        Weather m_weather;
+        System m_system;
 
         friend class ContextProvider;
 };

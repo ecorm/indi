@@ -24,10 +24,12 @@
 
 #include "pegasus_ppbadv3.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <termios.h>
 #include <sys/ioctl.h>
@@ -184,52 +186,54 @@ bool updateTexts(P &prop, const Range &texts, IPState status = IPS_OK)
 
 
 //==============================================================================
-// Power Query Structs
-//==============================================================================
-
-//------------------------------------------------------------------------------
-struct Power::PowerStatus
-{
-    std::array<bool, kPowerPortCount> portOn = {false};
-    std::array<bool, kAdjusterCount> adjustableOn = {false};
-    std::array<unsigned, kDewHeaterCount> dewLevel = {0};
-
-    constexpr const char *opcode() { return "PA"; }
-
-    void parse(Parser &in)
-    {
-        // Response: PA:<port1Pct>:<port2Pct>:<port3Pct>:<port4Pct>:<dew1Pct>:<dew2Pct>:<boostOnOff>
-        for (bool &state : portOn)
-            state = in.nextInteger() != 0;
-        in >> dewLevel >> adjustableOn;
-    }
-};
-
-//------------------------------------------------------------------------------
-struct Power::AdjusterStatus
-{
-    std::array<unsigned, kAdjusterCount> voltage = {0};
-    std::array<bool, kAdjusterCount> on = {false};
-
-    constexpr const char *opcode() { return "AJ"; }
-
-    void parse(Parser &in)
-    {
-        // Response: AJ:<boostVolts>:<boostOnOff>
-        for (unsigned channel = 0; channel < kAdjusterCount; ++channel)
-            in >> voltage.at(channel) >> on.at(channel);
-    }
-};
-
-
-//==============================================================================
 // Power
 //==============================================================================
 
-//------------------------------------------------------------------------------
-Power::Power(DeviceContext device)
+Power::PowerStatus::PowerStatus(const PowerConfig &config)
+    : portOn(config.powerPortCount),
+      adjustableOn(config.adjusterCount),
+      dewLevel(config.dewHeaterCount)
+{}
+
+void Power::PowerStatus::parse(Parser &in)
+{
+    // Response: PA:<port1Pct>:<port2Pct>:<port3Pct>:<port4Pct>:<dew1Pct>:<dew2Pct>:<boostOnOff>
+    for (auto state : portOn)
+        state = in.nextInteger() != 0;
+    in >> dewLevel >> adjustableOn;
+}
+
+Power::AdjusterStatus::AdjusterStatus(unsigned adjusterCount)
+    : voltage(adjusterCount),
+      on(adjusterCount)
+{}
+
+void Power::AdjusterStatus::parse(Parser &in)
+{
+    // Response: AJ:<boostVolts>:<boostOnOff>
+    for (unsigned channel = 0; channel < voltage.size(); ++channel)
+        in >> voltage.at(channel) >> on.at(channel);
+}
+
+Power::UsbStatus::UsbStatus(unsigned usbPortCount)
+    : on(usbPortCount)
+{}
+
+void Power::UsbStatus::parse(Parser &in)
+{
+    // Response: UA:<U1>:<U2>:<U3>:<U4>:<U5>:<U6>
+    in >> on;
+}
+
+Power::Power(DeviceContext device, const PowerConfig &config)
     : INDI::PowerInterface(device.base()),
-      m_device(device)
+      m_config(config),
+      m_device(device),
+      m_powerStatus(config),
+      m_adjusterStatus(config.adjusterCount),
+      m_usbStatus(config.usbPortCount),
+      m_powerOnBoot(config.powerPortCount + config.adjusterCount),
+      m_perPortAutoDewAggr(config.dewHeaterCount)
 {}
 
 bool Power::SetPowerPort(size_t port, bool enabled)
@@ -259,11 +263,10 @@ bool Power::SetVariablePort(size_t port, bool enabled, double voltage)
     // Query the existing voltage before changing it.
     std::optional<unsigned> currentVoltage;
     std::optional<bool> currentEnabled;
-    AdjusterStatus status;
-    if (auto outcome = m_device.query(status); !outcome.has_value())
+    if (auto outcome = m_device.query(m_adjusterStatus); !outcome.has_value())
     {
-        currentVoltage = status.voltage.at(port);
-        currentEnabled = status.on.at(port);
+        currentVoltage = m_adjusterStatus.voltage.at(port);
+        currentEnabled = m_adjusterStatus.on.at(port);
     }
 
     bool ok = true;
@@ -321,14 +324,14 @@ void Power::updateProperties(bool connected)
     if (connected)
     {
         m_device.defineProperty(m_powerOnBoot);
-        m_device.defineProperty(globalAutoDewAggr);
-        m_device.defineProperty(perPortAutoDewAggr);
+        m_device.defineProperty(m_globalAutoDewAggr);
+        m_device.defineProperty(m_perPortAutoDewAggr);
     }
     else
     {
         m_device.deleteProperty(m_powerOnBoot);
-        m_device.deleteProperty(globalAutoDewAggr);
-        m_device.deleteProperty(perPortAutoDewAggr);
+        m_device.deleteProperty(m_globalAutoDewAggr);
+        m_device.deleteProperty(m_perPortAutoDewAggr);
     }
 
     PI::updateProperties();
@@ -337,8 +340,8 @@ void Power::updateProperties(bool connected)
 void Power::save(FILE *fp)
 {
     m_powerOnBoot.save(fp);
-    globalAutoDewAggr.save(fp);
-    perPortAutoDewAggr.save(fp);
+    m_globalAutoDewAggr.save(fp);
+    m_perPortAutoDewAggr.save(fp);
     PI::saveConfigItems(fp);
 }
 
@@ -380,7 +383,8 @@ void Power::initPowerInterface()
                       POWER_HAS_VOLTAGE_SENSOR | POWER_HAS_OVERALL_CURRENT |
                       POWER_HAS_LED_TOGGLE | POWER_HAS_AUTO_DEW | POWER_HAS_POWER_CYCLE | POWER_HAS_USB_TOGGLE);
 
-    PI::initProperties(PI::POWER_TAB, kPowerPortCount, kDewHeaterCount, kAdjusterCount, kDewHeaterCount, kUsbPortCount);
+    PI::initProperties(PI::POWER_TAB, m_config.powerPortCount, m_config.dewHeaterCount, m_config.adjusterCount,
+                       m_config.dewHeaterCount, m_config.usbPortCount);
 
     // Set Variable port label
     PI::VariableChannelLabelsTP[0].setLabel("Adj Out");
@@ -393,45 +397,45 @@ void Power::initPowerInterface()
     PI::VariableChannelVoltsNP[0].setFormat("%.1f");
 
     // Populate PI::USBPortLabelsTP with custom labels
-    if (PI::USBPortLabelsTP.size() >= kUsbPortCount)
-    {
-        for (int i = 0; i < kUsbPortCount; ++i)
-            PI::USBPortLabelsTP[i].setLabel("USB Port " + std::to_string(i + 1));
-    }
+    std::size_t usbLabelCount = std::min(PI::USBPortLabelsTP.size(), std::size_t(m_config.usbPortCount));
+    for (unsigned i = 0; i < usbLabelCount; ++i)
+        PI::USBPortLabelsTP[i].setLabel("USB Port " + std::to_string(i + 1));
 }
 
 void Power::initPowerOnBoot()
 {
     // TODO: Initialize states with PS command result
-    int pobChannel = 0;
-    for (int i = 1; i <= kPowerPortCount; ++i)
+    unsigned channel = 0;
+
+    for (unsigned i = 1; i <= m_config.powerPortCount; ++i)
     {
         std::string port = std::to_string(i);
-        m_powerOnBoot[pobChannel++].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
+        m_powerOnBoot[channel++].fill("POWER_PORT_" + port, "Power Port " + port, ISS_ON);
     }
-    for (int i = 1; i <= kAdjusterCount; ++i)
+
+    for (unsigned i = 1; i <= m_config.adjusterCount; ++i)
     {
-        m_powerOnBoot[pobChannel].fill("POWER_PORT_" + std::to_string(pobChannel + 1),
-                                       "Adjustable Voltage Port " + std::to_string(i), ISS_ON);
-        ++pobChannel;
+        std::string port = std::to_string(i);
+        m_powerOnBoot[channel++].fill("VARIABLE_PORT_" + port, "Adjustable Voltage Port " + port, ISS_ON);
     }
+
     m_powerOnBoot.fill(m_device.name(), "POWER_ON_BOOT", "Power On Boot", POWER_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
 }
 
 void Power::initAutoDewSettings()
 {
     // Global
-    globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
-    globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+    m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
+    m_globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
     // Per port
-    for (int i = 0; i < kDewHeaterCount; ++i)
+    for (unsigned i = 0; i < m_config.dewHeaterCount; ++i)
     {
         std::string port = std::to_string(i + 1);
-        perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
+        m_perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
     }
 
-    perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+    m_perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 }
 
 bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
@@ -459,31 +463,31 @@ bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 bool Power::processNumberForAutoDew(NumberEvent &ev)
 {
     // Auto Dew Aggressiveness (Global)
-    if (globalAutoDewAggr.isNameMatch(ev.propertyName))
+    if (m_globalAutoDewAggr.isNameMatch(ev.propertyName))
     {
         unsigned aggressiveness = ev.values[0];
         if (m_device.control("DA", aggressiveness))
         {
-            globalAutoDewAggr[0].setValue(aggressiveness);
-            globalAutoDewAggr.setState(IPS_OK);
+            m_globalAutoDewAggr[0].setValue(aggressiveness);
+            m_globalAutoDewAggr.setState(IPS_OK);
         }
         else
         {
-            globalAutoDewAggr.setState(IPS_ALERT);
+            m_globalAutoDewAggr.setState(IPS_ALERT);
         }
-        globalAutoDewAggr.apply();
+        m_globalAutoDewAggr.apply();
         // TODO: Save config?
         return true;
     }
 
     // Auto Dew Aggressiveness per Port
-    if (perPortAutoDewAggr.isNameMatch(ev.propertyName))
+    if (m_perPortAutoDewAggr.isNameMatch(ev.propertyName))
     {
-        if (ev.count < kDewHeaterCount)
+        if (ev.count < int(m_config.dewHeaterCount))
             return true;
 
         bool ok = true;
-        for (unsigned channel = 0; channel < kDewHeaterCount; ++channel)
+        for (unsigned channel = 0; channel < m_config.dewHeaterCount; ++channel)
         {
             unsigned aggressiveness = ev.values[channel];
             ev.values[channel] = aggressiveness;
@@ -491,11 +495,11 @@ bool Power::processNumberForAutoDew(NumberEvent &ev)
         }
 
         if (ok)
-            perPortAutoDewAggr.update(ev.values, ev.names, ev.count);
+            m_perPortAutoDewAggr.update(ev.values, ev.names, ev.count);
 
-        perPortAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
-        perPortAutoDewAggr.apply();
-        m_device.saveConfig(globalAutoDewAggr);
+        m_perPortAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
+        m_perPortAutoDewAggr.apply();
+        m_device.saveConfig(m_globalAutoDewAggr);
         return true;
     }
 
@@ -524,17 +528,16 @@ bool Power::setAdjustableEnabled(unsigned channel, bool enabled)
 bool Power::doCyclePower()
 {
     // Query which ports are currently on.
-    PowerStatus power;
-    if (auto outcome = m_device.query(power); outcome.has_value())
+    if (auto outcome = m_device.query(m_powerStatus); outcome.has_value())
         return *outcome;
 
     // Turn off all power ports
     bool ok = true;
-    for (unsigned channel = 0; channel < kPowerPortCount; ++channel)
+    for (unsigned channel = 0; channel < m_config.powerPortCount; ++channel)
         ok = setPowerEnabled(channel, false) && ok;
 
     // Turn off all adjustable voltage ports
-    for (unsigned channel = 0; channel < kAdjusterCount; ++channel)
+    for (unsigned channel = 0; channel < m_config.adjusterCount; ++channel)
         ok = setAdjustableEnabled(channel, false) && ok;
 
     // Delay. Suspending the thread isn't pretty, but it has the advantage of
@@ -544,7 +547,7 @@ bool Power::doCyclePower()
 
     // Turn on only the power ports that were previously on.
     unsigned channel = 0;
-    for (bool on : power.portOn)
+    for (bool on : m_powerStatus.portOn)
     {
         if (on)
             ok = setPowerEnabled(channel++, true) && ok;
@@ -552,7 +555,7 @@ bool Power::doCyclePower()
 
     // Turn on only the adjustable voltage ports that were previously on.
     channel = 0;
-    for (bool on : power.adjustableOn)
+    for (bool on : m_powerStatus.adjustableOn)
     {
         if (on)
             ok = setAdjustableEnabled(channel++, true) && ok;
@@ -563,23 +566,22 @@ bool Power::doCyclePower()
 
 bool Power::updatePowerPortStatus()
 {
-    PowerStatus info;
-    if (auto outcome = m_device.poll(info); outcome.has_value())
+    if (auto outcome = m_device.poll(m_powerStatus); outcome.has_value())
         return *outcome;
 
-    updateSwitches(PowerChannelsSP, info.portOn);
-    updateSwitches(VariableChannelsSP, info.adjustableOn);
-    updateNumbers(DewChannelDutyCycleNP, info.dewLevel);
+    updateSwitches(PowerChannelsSP, m_powerStatus.portOn);
+    updateSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
+    updateNumbers(DewChannelDutyCycleNP, m_powerStatus.dewLevel);
     return true;
 }
 
 void Power::updateAdjusterStatus()
 {
-    AdjusterStatus info;
-    if (auto outcome = m_device.poll(info); outcome.has_value())
+    if (auto outcome = m_device.poll(m_adjusterStatus); outcome.has_value())
         return;
 
-    updateNumbers(VariableChannelVoltsNP, info.voltage);
+    // updatePowerPortStatus() already updates the adjustable on/off states
+    updateNumbers(VariableChannelVoltsNP, m_adjusterStatus.voltage);
 }
 
 void Power::updatePowerReadings()
@@ -616,24 +618,10 @@ void Power::updateUsbStatus()
 {
     // TODO: UPB3 code remarks that "USB data may not always be available".
 
-    struct UsbStatus
-    {
-        std::array<bool, kUsbPortCount> on;
-
-        constexpr const char *opcode() { return "UA"; }
-
-        void parse(Parser &in)
-        {
-            // Response: UA:<U1>:<U2>:<U3>:<U4>:<U5>:<U6>
-            in >> on;
-        }
-    };
-
-    UsbStatus info;
-    if (auto outcome = m_device.poll(info); outcome.has_value())
+    if (auto outcome = m_device.poll(m_usbStatus); outcome.has_value())
         return;
 
-    updateSwitches(PI::USBPortSP, info.on);
+    updateSwitches(PI::USBPortSP, m_usbStatus.on);
     return;
 }
 
@@ -992,12 +980,16 @@ void System::updateConsumption()
 //------------------------------------------------------------------------------
 PPBADV3::PPBADV3() :
     INDI::DefaultDevice(),
-    m_power(DeviceContext{this, m_contextProvider, m_link}),
+    m_contextProvider(this),
+    m_power(DeviceContext{this, m_contextProvider, m_link}, powerConfig()),
     m_focuser(DeviceContext{this, m_contextProvider, m_link}),
     m_weather(DeviceContext{this, m_contextProvider, m_link}),
     m_system(DeviceContext{this, m_contextProvider, m_link})
 {
     setVersion(kDriverVersionMajor, kDriverVersionMinor);
+    // Uncomment to give enough time for debugger to attach before
+    // initialization code is run.
+    // usleep(1000000);
 }
 
 //------------------------------------------------------------------------------
@@ -1103,6 +1095,19 @@ void PPBADV3::TimerHit()
     }
 
     SetTimer(getCurrentPollingPeriod());
+}
+
+//------------------------------------------------------------------------------
+PowerConfig PPBADV3::powerConfig()
+{
+    PowerConfig config;
+
+    config.powerPortCount = 4;
+    config.adjusterCount  = 1;
+    config.dewHeaterCount = 2;
+    config.usbPortCount   = 6;
+
+    return config;
 }
 
 //------------------------------------------------------------------------------
