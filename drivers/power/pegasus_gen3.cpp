@@ -571,6 +571,7 @@ void Power::updateProperties(bool connected)
         m_device.defineProperty(m_usbPowerOnBoot);
 
         updatePowerOnBoot();
+        updateDewAggressiveness();
         updateUsbPowerOnBoot();
         updatePwm();
     }
@@ -588,9 +589,6 @@ void Power::updateProperties(bool connected)
 //------------------------------------------------------------------------------
 void Power::save(FILE *fp)
 {
-    m_globalAutoDewAggr.save(fp);
-    m_perPortAutoDewAggr.save(fp);
-
     PI::saveConfigItems(fp);
 }
 
@@ -689,6 +687,19 @@ bool Power::setDcEnabled(unsigned channel, bool on)
 }
 
 //------------------------------------------------------------------------------
+void Power::updateAdjusterStatus()
+{
+    if (m_config.adjusters.empty())
+        return;
+
+    if (auto outcome = m_device.poll(m_adjusterStatus); outcome.has_value())
+        return;
+
+    // updatePowerPortStatus() already updates the adjustable on/off states
+    updateNumbers(VariableChannelVoltsNP, m_adjusterStatus.voltage);
+}
+
+//------------------------------------------------------------------------------
 bool Power::SetVariablePort(size_t port, bool enabled, double voltage)
 {
     // The device does not support fractional voltages.
@@ -742,19 +753,6 @@ bool Power::setAdjusterEnabled(unsigned channel, bool enabled)
 }
 
 //------------------------------------------------------------------------------
-void Power::updateAdjusterStatus()
-{
-    if (m_config.adjusters.empty())
-        return;
-
-    if (auto outcome = m_device.poll(m_adjusterStatus); outcome.has_value())
-        return;
-
-    // updatePowerPortStatus() already updates the adjustable on/off states
-    updateNumbers(VariableChannelVoltsNP, m_adjusterStatus.voltage);
-}
-
-//------------------------------------------------------------------------------
 void Power::initPowerOnBoot()
 {
     // TODO: For UPBv3, the 'PS' command stores the current port states to FRAM.
@@ -777,46 +775,6 @@ void Power::initPowerOnBoot()
 
     m_adjusterPowerOnBoot.fill(m_device.name(), "VARIABLE_POWER_ON_BOOT", "Power On Boot", VARIABLE_TAB,
                                IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
-}
-
-//------------------------------------------------------------------------------
-bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
-{
-    bool matchesDc = m_dcPowerOnBoot.isNameMatch(ev.propertyName);
-    bool matchesAdjuster = m_adjusterPowerOnBoot.isNameMatch(ev.propertyName);
-
-    if (!matchesDc && !matchesAdjuster)
-        return false;
-
-    // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
-    std::string mask("1");
-
-    if (matchesDc)
-    {
-        for (int channel = 0; channel < ev.count; ++channel)
-            mask += (ev.states[channel] ? '1' : '0');
-
-        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
-            mask += (m_adjusterPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
-
-    }
-    else
-    {
-        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
-            mask += (m_dcPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
-
-        for (int channel = 0; channel < ev.count; ++channel)
-            mask += (ev.states[channel] ? '1' : '0');
-    }
-
-    bool ok = m_device.control("PS", mask);
-
-    INDI::PropertySwitch &property = matchesDc ? m_dcPowerOnBoot : m_adjusterPowerOnBoot;
-    property.update(ev.states, ev.names, ev.count);
-    property.setState(ok ? IPS_OK : IPS_ALERT);
-    property.apply();
-
-    return true;
 }
 
 //------------------------------------------------------------------------------
@@ -862,6 +820,46 @@ void Power::updatePowerOnBoot()
 
     m_adjusterPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
     m_adjusterPowerOnBoot.apply();
+}
+
+//------------------------------------------------------------------------------
+bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
+{
+    bool matchesDc = m_dcPowerOnBoot.isNameMatch(ev.propertyName);
+    bool matchesAdjuster = m_adjusterPowerOnBoot.isNameMatch(ev.propertyName);
+
+    if (!matchesDc && !matchesAdjuster)
+        return false;
+
+    // PS command takes a decimal digit bit mask: 1<P1><P2><P3><P4><Boost>
+    std::string mask("1");
+
+    if (matchesDc)
+    {
+        for (int channel = 0; channel < ev.count; ++channel)
+            mask += (ev.states[channel] ? '1' : '0');
+
+        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+            mask += (m_adjusterPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
+
+    }
+    else
+    {
+        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
+            mask += (m_dcPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
+
+        for (int channel = 0; channel < ev.count; ++channel)
+            mask += (ev.states[channel] ? '1' : '0');
+    }
+
+    bool ok = m_device.control("PS", mask);
+
+    INDI::PropertySwitch &property = matchesDc ? m_dcPowerOnBoot : m_adjusterPowerOnBoot;
+    property.update(ev.states, ev.names, ev.count);
+    property.setState(ok ? IPS_OK : IPS_ALERT);
+    property.apply();
+
+    return true;
 }
 
 //------------------------------------------------------------------------------
@@ -954,6 +952,61 @@ void Power::updatePowerReadings()
 }
 
 //------------------------------------------------------------------------------
+void Power::initAutoDewSettings()
+{
+    // Global
+    m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (1-10)", "%.f", 1, 10, 1, 5);
+    m_globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+
+    // Per port
+    for (unsigned i = 0; i < m_config.dewHeaterCount; ++i)
+    {
+        std::string port = std::to_string(i + 1);
+        m_perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (0-10)", "%.f", 0, 10, 1, 5);
+    }
+
+    m_perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+}
+
+//------------------------------------------------------------------------------
+void Power::updateDewAggressiveness()
+{
+    struct GlobalAggressiveness
+    {
+        unsigned aggressiveness = 0;
+
+        constexpr const char *opcode() const { return "DA"; }
+        void parse(Parser &in) { in >> aggressiveness; }
+    };
+
+    GlobalAggressiveness global;
+    bool ok = m_device.query(global);
+    if (ok)
+        m_globalAutoDewAggr[0].setValue(global.aggressiveness);
+    m_globalAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
+    m_globalAutoDewAggr.apply();
+
+    struct PerPortAggressiveness
+    {
+        std::vector<unsigned> aggresseiveness;
+
+        explicit PerPortAggressiveness(unsigned count) : aggresseiveness(count) {}
+        constexpr const char *opcode() const { return "DAP"; }
+        void parse(Parser &in) { in >> aggresseiveness; }
+    };
+
+    PerPortAggressiveness perPort(m_config.dewHeaterCount);
+    ok = m_device.query(perPort);
+    if (ok)
+    {
+        for (unsigned channel = 0; channel < m_config.dewHeaterCount; ++channel)
+            m_perPortAutoDewAggr[channel].setValue(perPort.aggresseiveness.at(channel));
+    }
+    m_perPortAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
+    m_perPortAutoDewAggr.apply();
+}
+
+//------------------------------------------------------------------------------
 bool Power::SetDewPort(size_t port, bool enabled, double dutyCycle)
 {
     int percent = static_cast<int>(dutyCycle);
@@ -968,40 +1021,32 @@ bool Power::SetAutoDewEnabled(size_t port, bool enabled)
 }
 
 //------------------------------------------------------------------------------
-void Power::initAutoDewSettings()
-{
-    // Global
-    m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (0-10)", "%.f", 0, 10, 1, 5);
-    m_globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
-
-    // Per port
-    for (unsigned i = 0; i < m_config.dewHeaterCount; ++i)
-    {
-        std::string port = std::to_string(i + 1);
-        m_perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (1-10)", "%.f", 1, 10, 1, 5);
-    }
-
-    m_perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
-}
-
-//------------------------------------------------------------------------------
 bool Power::processNumberForAutoDew(NumberEvent &ev)
 {
     // Auto Dew Aggressiveness (Global)
     if (m_globalAutoDewAggr.isNameMatch(ev.propertyName))
     {
+        // Setting the global level also sets the per-channel levels, all
+        // stored in FRAM.
         unsigned aggressiveness = ev.values[0];
         if (m_device.control("DA", aggressiveness))
         {
+            // The device stores the aggressiveness in its FRAM.
             m_globalAutoDewAggr[0].setValue(aggressiveness);
             m_globalAutoDewAggr.setState(IPS_OK);
+
+            // Setting the global level also sets the per-channel levels in the
+            // device, all stored in FRAM.
+            for (unsigned channel = 0; channel < m_config.dewHeaterCount; ++channel)
+                m_perPortAutoDewAggr[channel].setValue(aggressiveness);
+            m_perPortAutoDewAggr.setState(IPS_OK);
+            m_perPortAutoDewAggr.apply();
         }
         else
         {
             m_globalAutoDewAggr.setState(IPS_ALERT);
         }
         m_globalAutoDewAggr.apply();
-        // TODO: Save config?
         return true;
     }
 
@@ -1014,17 +1059,16 @@ bool Power::processNumberForAutoDew(NumberEvent &ev)
         bool ok = true;
         for (unsigned channel = 0; channel < m_config.dewHeaterCount; ++channel)
         {
+            // The device stores the aggressiveness in its FRAM.
             unsigned aggressiveness = ev.values[channel];
-            ev.values[channel] = aggressiveness;
-            ok = m_device.control({"DA", channel}, aggressiveness) &&ok;
+            if (m_device.control({"DA", channel}, aggressiveness))
+                m_perPortAutoDewAggr[channel].setValue(aggressiveness);
+            else
+                ok = false;
         }
-
-        if (ok)
-            m_perPortAutoDewAggr.update(ev.values, ev.names, ev.count);
 
         m_perPortAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
         m_perPortAutoDewAggr.apply();
-        m_device.saveConfig(m_globalAutoDewAggr);
         return true;
     }
 
@@ -1036,21 +1080,6 @@ void Power::initPwm()
 {
     m_pwmFrequency[0].fill("PWM_FREQ_VALUE", "Frequency (Hz)", "%.f", 0, 30000, 1000, 3000);
     m_pwmFrequency.fill(m_device.name(), "PWM_FREQ", "PWM", DEW_TAB, IP_RW, 60, IPS_IDLE);
-}
-
-//------------------------------------------------------------------------------
-bool Power::processNumberForPwmFreq(NumberEvent &ev)
-{
-    if (!m_pwmFrequency.isNameMatch(ev.propertyName))
-        return false;
-
-    unsigned frequency = ev.values[0];
-    bool ok = m_device.control("AFREQ", frequency);
-    if (ok)
-        m_pwmFrequency[0].setValue(frequency);
-    m_pwmFrequency.setState(ok ? IPS_OK : IPS_ALERT);
-    m_pwmFrequency.apply();
-    return true;
 }
 
 //------------------------------------------------------------------------------
@@ -1077,6 +1106,21 @@ void Power::updatePwm()
 }
 
 //------------------------------------------------------------------------------
+bool Power::processNumberForPwmFreq(NumberEvent &ev)
+{
+    if (!m_pwmFrequency.isNameMatch(ev.propertyName))
+        return false;
+
+    unsigned frequency = ev.values[0];
+    bool ok = m_device.control("AFREQ", frequency);
+    if (ok)
+        m_pwmFrequency[0].setValue(frequency);
+    m_pwmFrequency.setState(ok ? IPS_OK : IPS_ALERT);
+    m_pwmFrequency.apply();
+    return true;
+}
+
+//------------------------------------------------------------------------------
 bool Power::SetUSBPort(size_t port, bool enabled)
 {
     return m_device.control({"U", port}, enabled);
@@ -1096,42 +1140,6 @@ void Power::initUsbPowerOnBoot()
     }
 
     m_usbPowerOnBoot.fill(m_device.name(), "USB_POWER_ON_BOOT", "Power On Boot", USB_TAB, IP_RW, ISR_NOFMANY, 60, IPS_IDLE);
-}
-
-//------------------------------------------------------------------------------
-void Power::updateUsbStatus()
-{
-    // TODO: UPB3 code remarks that "USB data may not always be available".
-
-    if (m_config.usbPortCount == 0)
-        return;
-
-    if (auto outcome = m_device.poll(m_usbStatus); outcome.has_value())
-        return;
-
-    updateSwitches(PI::USBPortSP, m_usbStatus.on);
-    return;
-}
-
-//------------------------------------------------------------------------------
-bool Power::processSwitchForUsbPowerOnBoot(SwitchEvent &ev)
-{
-    if (!m_usbPowerOnBoot.isNameMatch(ev.propertyName))
-        return false;
-
-    // US command takes a decimal digit bit mask: 1<U1><U2><U3><U4><U5><U6>
-    std::string mask("1");
-
-    for (int channel = 0; channel < ev.count; ++channel)
-        mask += (ev.states[channel] ? '1' : '0');
-
-    bool ok = m_device.control("US", mask);
-
-    m_usbPowerOnBoot.update(ev.states, ev.names, ev.count);
-    m_usbPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
-    m_usbPowerOnBoot.apply();
-
-    return true;
 }
 
 //------------------------------------------------------------------------------
@@ -1169,6 +1177,42 @@ void Power::updateUsbPowerOnBoot()
 
     m_usbPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
     m_usbPowerOnBoot.apply();
+}
+
+//------------------------------------------------------------------------------
+void Power::updateUsbStatus()
+{
+    // TODO: UPB3 code remarks that "USB data may not always be available".
+
+    if (m_config.usbPortCount == 0)
+        return;
+
+    if (auto outcome = m_device.poll(m_usbStatus); outcome.has_value())
+        return;
+
+    updateSwitches(PI::USBPortSP, m_usbStatus.on);
+    return;
+}
+
+//------------------------------------------------------------------------------
+bool Power::processSwitchForUsbPowerOnBoot(SwitchEvent &ev)
+{
+    if (!m_usbPowerOnBoot.isNameMatch(ev.propertyName))
+        return false;
+
+    // US command takes a decimal digit bit mask: 1<U1><U2><U3><U4><U5><U6>
+    std::string mask("1");
+
+    for (int channel = 0; channel < ev.count; ++channel)
+        mask += (ev.states[channel] ? '1' : '0');
+
+    bool ok = m_device.control("US", mask);
+
+    m_usbPowerOnBoot.update(ev.states, ev.names, ev.count);
+    m_usbPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+    m_usbPowerOnBoot.apply();
+
+    return true;
 }
 
 
@@ -1303,6 +1347,8 @@ bool Focuser::processNumberForSettings(NumberEvent &ev)
 
     m_settings.setState(IPS_OK);
     m_settings.apply();
+
+    // TODO: Device stores these settings in FRAM
     m_device.saveConfig(m_settings);
     return true;
 }
