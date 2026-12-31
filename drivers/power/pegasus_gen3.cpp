@@ -571,7 +571,7 @@ void Power::updateProperties(bool connected)
         m_device.defineProperty(m_usbPowerOnBoot);
 
         updatePowerOnBoot();
-        updateDewAggressiveness();
+        updateAutoDewSettings();
         updateUsbPowerOnBoot();
         updatePwm();
     }
@@ -969,41 +969,28 @@ void Power::initAutoDewSettings()
 }
 
 //------------------------------------------------------------------------------
-void Power::updateDewAggressiveness()
+void Power::updateAutoDewSettings()
 {
-    struct GlobalAggressiveness
     {
-        unsigned aggressiveness = 0;
-
-        constexpr const char *opcode() const { return "DA"; }
-        void parse(Parser &in) { in >> aggressiveness; }
-    };
-
-    GlobalAggressiveness global;
-    bool ok = m_device.query(global);
-    if (ok)
-        m_globalAutoDewAggr[0].setValue(global.aggressiveness);
-    m_globalAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
-    m_globalAutoDewAggr.apply();
-
-    struct PerPortAggressiveness
-    {
-        std::vector<unsigned> aggresseiveness;
-
-        explicit PerPortAggressiveness(unsigned count) : aggresseiveness(count) {}
-        constexpr const char *opcode() const { return "DAP"; }
-        void parse(Parser &in) { in >> aggresseiveness; }
-    };
-
-    PerPortAggressiveness perPort(m_config.dewHeaterCount);
-    ok = m_device.query(perPort);
-    if (ok)
-    {
-        for (unsigned channel = 0; channel < m_config.dewHeaterCount; ++channel)
-            m_perPortAutoDewAggr[channel].setValue(perPort.aggresseiveness.at(channel));
+        unsigned globalAggressiveness = 0;
+        bool ok = m_device.query("DA", globalAggressiveness);
+        if (ok)
+            m_globalAutoDewAggr[0].setValue(globalAggressiveness);
+        m_globalAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
+        m_globalAutoDewAggr.apply();
     }
-    m_perPortAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
-    m_perPortAutoDewAggr.apply();
+
+    {
+        std::vector<unsigned> perPortAggresseiveness(m_config.dewHeaterCount);
+        bool ok = m_device.query("DAP", perPortAggresseiveness);
+        if (ok)
+        {
+            for (unsigned channel = 0; channel < m_config.dewHeaterCount; ++channel)
+                m_perPortAutoDewAggr[channel].setValue(perPortAggresseiveness.at(channel));
+        }
+        m_perPortAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
+        m_perPortAutoDewAggr.apply();
+    }
 }
 
 //------------------------------------------------------------------------------
@@ -1085,21 +1072,11 @@ void Power::initPwm()
 //------------------------------------------------------------------------------
 void Power::updatePwm()
 {
-    struct PwmFrequency
-    {
-        unsigned frequency = 0;
-
-        constexpr const char *opcode() { return "AFREQ"; }
-
-        // Response: AFREQ:<current frequency>
-        void parse(Parser &in) { in >> frequency; }
-    };
-
-    PwmFrequency info;
-    bool ok = m_device.query(info);
+    unsigned frequency = 0;
+    bool ok = m_device.query("AFREQ", frequency);
 
     if (ok)
-        m_pwmFrequency[0].setValue(info.frequency);
+        m_pwmFrequency[0].setValue(frequency);
 
     m_pwmFrequency.setState(ok ? IPS_OK : IPS_ALERT);
     m_pwmFrequency.apply();
@@ -1243,7 +1220,7 @@ IPState Focuser::MoveRelFocuser(FocusDirection dir, uint32_t ticks)
 //------------------------------------------------------------------------------
 bool Focuser::AbortFocuser()
 {
-    Message response = m_device.link().request({"SH"});
+    Message response = m_device.link().request("SH");
     return response == "SH:1";
 }
 
@@ -1328,29 +1305,25 @@ bool Focuser::onTick()
 //------------------------------------------------------------------------------
 void Focuser::save(FILE *fp)
 {
-    m_settings.save(fp);
     FI::saveConfigItems(fp);
 }
 
 //------------------------------------------------------------------------------
-bool Focuser::processNumberForSettings(NumberEvent &ev)
+void Focuser::updateSettings()
 {
-    if (!m_settings.isNameMatch(ev.propertyName))
-        return false;
+    std::array<std::uint32_t, kItemCount> settings;
+    auto setting = settings.begin();
+    bool ok = true;
+    ok = m_device.query("SS", *setting++);
+    ok = m_device.query("MSTEP", *setting++) and ok;
+    ok = m_device.query("MCUR", *setting++) and ok;
+    ok = m_device.query("MHLD", *setting++) and ok;
 
-    m_settings.update(ev.values, ev.names, ev.count);
+    if (ok)
+        updateNumbers(m_settings, settings);
 
-    m_device.control("SS",    static_cast<unsigned>(m_settings[kMaxSpeed    ].getValue()));
-    m_device.control("MSTEP", static_cast<unsigned>(m_settings[kMicrosteps  ].getValue()));
-    m_device.control("MCUR",  static_cast<unsigned>(m_settings[kCurrentLimit].getValue()));
-    m_device.control("MHLD",  static_cast<bool    >(m_settings[kHoldTorque  ].getValue()));
-
-    m_settings.setState(IPS_OK);
+    m_settings.setState(ok ? IPS_OK : IPS_ALERT);
     m_settings.apply();
-
-    // TODO: Device stores these settings in FRAM
-    m_device.saveConfig(m_settings);
-    return true;
 }
 
 //------------------------------------------------------------------------------
@@ -1397,6 +1370,25 @@ void Focuser::updateStepperStatus()
         FI::FocusReverseSP[INDI::BaseDevice::INDI_DISABLED].setState(info.isReversed ? ISS_OFF : ISS_ON);
         FI::FocusReverseSP.apply();
     }
+}
+
+//------------------------------------------------------------------------------
+bool Focuser::processNumberForSettings(NumberEvent &ev)
+{
+    if (!m_settings.isNameMatch(ev.propertyName))
+        return false;
+
+    m_settings.update(ev.values, ev.names, ev.count);
+
+    m_device.control("SS",    static_cast<unsigned>(m_settings[kMaxSpeed    ].getValue()));
+    m_device.control("MSTEP", static_cast<unsigned>(m_settings[kMicrosteps  ].getValue()));
+    m_device.control("MCUR",  static_cast<unsigned>(m_settings[kCurrentLimit].getValue()));
+    m_device.control("MHLD",  static_cast<bool    >(m_settings[kHoldTorque  ].getValue()));
+
+    m_settings.setState(IPS_OK);
+    m_settings.apply();
+
+    return true;
 }
 
 
@@ -1548,20 +1540,13 @@ void System::onTick()
 void System::updateFirmwareVersion()
 {
     // Response: PV:<version>
-    struct Firmware
-    {
-        std::string version;
-        constexpr const char* opcode() { return "PV"; }
-        void parse(Parser &in) { in >> version; }
-    };
-
-    Firmware info;
-    if (!m_device.query(info))
+    std::string version;
+    if (!m_device.query("PV", version))
         return;
 
-    LOGF_INFO("Detected firmware %s", info.version.c_str());
+    LOGF_INFO("Detected firmware %s", version.c_str());
 
-    m_firmware[kVersion].setText(info.version);
+    m_firmware[kVersion].setText(version);
     m_firmware.apply();
 }
 

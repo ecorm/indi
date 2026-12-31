@@ -53,7 +53,11 @@ namespace PegasusAstro
 class Opcode
 {
     public:
+        Opcode(const char *code) : m_code(code) {}
+
         Opcode(std::string code) : m_code(std::move(code)) {}
+
+        Opcode(const char *code, std::size_t channel) : Opcode(std::string(code), channel) {}
 
         Opcode(std::string prefix, std::size_t channel) : m_code(std::move(prefix) + std::to_string(channel + 1)) {}
 
@@ -290,12 +294,6 @@ class Link
         Message request(const Message &command);
 
         template <typename... Args>
-        bool control(const char* opcode, Args&&... args)
-        {
-            return control(Opcode(opcode), std::forward<Args>(args)...);
-        }
-
-        template <typename... Args>
         bool control(Opcode opcode, Args&&... args)
         {
             Message command(std::move(opcode), std::forward<Args>(args)...);
@@ -314,14 +312,20 @@ class Link
         }
 
         template <typename T>
-        bool query(T &status)
+        bool query(T &info)
         {
-            Message response = request(Message(status.opcode()));
+            return query({info.opcode()}, info);
+        }
+
+        template <typename T>
+        bool query(Opcode opcode, T &info)
+        {
+            Message response = request(Message(opcode));
             if (!response.ok())
                 return false;
 
             Parser fields(response);
-            fields >> status;
+            fields >> info;
             if (!check(fields))
                 return false;
 
@@ -398,7 +402,7 @@ class DeviceContext
 
         INDI::DefaultDevice * base() { return m_base; }
 
-        Link& link()  { return *m_link; }
+        Link& link() { return *m_link; }
 
         template <typename... Args>
         bool control(const char* opcode, Args&&... args)
@@ -413,7 +417,10 @@ class DeviceContext
         }
 
         template <typename T>
-        bool query(T &status) { return m_link->query(status); }
+        bool query(T &info) { return m_link->query(info); }
+
+        template <typename T>
+        bool query(Opcode opcode, T &info) { return m_link->query(std::move(opcode), info); }
 
         template <typename T>
         std::optional<bool> poll(T &status) { return m_link->poll(status); }
@@ -563,7 +570,7 @@ class Power : public INDI::PowerInterface
 
         // Dew Heaters
         void initAutoDewSettings();
-        void updateDewAggressiveness();
+        void updateAutoDewSettings();
         bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
         bool SetAutoDewEnabled(size_t port, bool enabled) override;
         bool processNumberForAutoDew(NumberEvent& ev);
@@ -622,8 +629,9 @@ class Focuser : public INDI::FocuserInterface
         // Needed for logging macros
         const char *getDeviceName() const { return m_device.name(); }
 
-        bool processNumberForSettings(NumberEvent& ev);
+        void updateSettings();
         void updateStepperStatus();
+        bool processNumberForSettings(NumberEvent& ev);
 
         INDI::PropertyNumber m_settings{kItemCount};
         DeviceContext m_device;
