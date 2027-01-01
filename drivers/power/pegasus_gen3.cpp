@@ -48,130 +48,64 @@ namespace
 // Property Update Helpers
 //==============================================================================
 
-// TODO: There already is a built-in convenience function.
-// These may not be needed.
-
 //------------------------------------------------------------------------------
 template <typename P>
-bool updateSwitch(P prop, bool state, unsigned index = 0, IPState status = IPS_OK)
+void setSwitch(P prop, bool state, unsigned index = 0)
 {
-    bool changed = false;
-    if (prop[index].getState() != state)
-    {
-        prop[index].setState(state ? ISS_ON : ISS_OFF);
-        changed = true;
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
+    prop[index].setState(state ? ISS_ON : ISS_OFF);
+    prop.setState(IPS_OK);
+    prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename Range>
-bool updateSwitches(P &prop, const Range &states, IPState status = IPS_OK)
+void setSwitches(P &prop, const Range &states)
 {
     unsigned i = 0;
-    bool changed = false;
     for (bool state : states)
-    {
-        if (prop[i].getState() != state)
-        {
-            prop[i].setState(state ? ISS_ON : ISS_OFF);
-            changed = true;
-        }
-        ++i;
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
+        prop[i++].setState(state ? ISS_ON : ISS_OFF);
+    prop.setState(IPS_OK);
+    prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename T>
-bool updateNumber(P &prop, T value, unsigned index = 0, IPState status = IPS_OK)
+void setNumber(P &prop, T value, unsigned index = 0)
 {
-    bool changed = false;
-    if (prop[index].getValue() != value)
-    {
-        prop[index].setValue(value);
-        changed = true;
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
+    prop[index].setValue(value);
+    prop.setState(IPS_OK);
+    prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename Range>
-bool updateNumbers(P &prop, const Range &values, IPState status = IPS_OK)
+void setNumbers(P &prop, const Range &values)
 {
     unsigned i = 0;
-    bool changed = false;
     for (auto value : values)
-    {
-        if (prop[i].getValue() != value)
-        {
-            prop[i].setValue(value);
-            changed = true;
-        }
-        ++i;
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
+        prop[i++].setValue(value);
+    prop.setState(IPS_OK);
+    prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename T>
-bool updateText(P &prop, const T &text, unsigned index = 0, IPState status = IPS_OK)
+void setText(P &prop, const T &text, unsigned index = 0)
 {
-    bool changed = false;
-    if (prop[index].getText() != text)
-    {
-        prop[index].setText(text);
-        changed = true;
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
+    prop[index].setText(text);
+    prop.setState(IPS_OK);
+    prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename Range>
-bool updateTexts(P &prop, const Range &texts, IPState status = IPS_OK)
+void setTexts(P &prop, const Range &texts)
 {
     unsigned i = 0;
-    bool changed = false;
     for (const auto &text : texts)
-    {
-        if (prop[i].getText() != text)
-        {
-            prop[i].setText(text);
-            changed = true;
-        }
-        ++i;
-    }
-    if (changed)
-    {
-        prop.setState(status);
-        prop.apply();
-    }
-    return changed;
+        prop[i++].setText(text);
+    prop.setState(IPS_OK);
+    prop.apply();
 }
 
 } // anonymous namespace
@@ -667,9 +601,9 @@ bool Power::updatePowerPortStatus()
     if (auto outcome = m_device.poll(m_powerStatus); outcome.has_value())
         return *outcome;
 
-    updateSwitches(PowerChannelsSP, m_powerStatus.dcOn);
+    setSwitches(PowerChannelsSP, m_powerStatus.dcOn);
 
-    updateSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
+    setSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
 
     for (unsigned channel = 0; channel < m_powerStatus.dewLevel.size(); ++channel)
     {
@@ -706,14 +640,11 @@ bool Power::setDcEnabled(unsigned channel, bool on)
 //------------------------------------------------------------------------------
 void Power::updateAdjusterStatus()
 {
-    if (m_config.adjusters.empty())
-        return;
-
     if (auto outcome = m_device.poll(m_adjusterStatus); outcome.has_value())
         return;
 
     // updatePowerPortStatus() already updates the adjustable on/off states
-    updateNumbers(VariableChannelVoltsNP, m_adjusterStatus.voltage);
+    setNumbers(VariableChannelVoltsNP, m_adjusterStatus.voltage);
 }
 
 //------------------------------------------------------------------------------
@@ -786,8 +717,8 @@ void Power::initPowerOnBoot()
 
     for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
     {
-        std::string port = std::to_string(channel + 1);
-        m_adjusterPowerOnBoot[channel].fill("VARIABLE_PORT_" + port, m_config.adjusters[channel].label, ISS_ON);
+        m_adjusterPowerOnBoot[channel].fill("VARIABLE_PORT_" + std::to_string(channel + 1),
+                                            m_config.adjusters[channel].label, ISS_ON);
     }
 
     m_adjusterPowerOnBoot.fill(m_device.name(), "VARIABLE_POWER_ON_BOOT", "Power On Boot", VARIABLE_TAB,
@@ -853,7 +784,7 @@ bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 
     if (matchesDc)
     {
-        for (int channel = 0; channel < ev.count; ++channel)
+        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
             mask += (ev.states[channel] ? '1' : '0');
 
         for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
@@ -865,7 +796,7 @@ bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
         for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
             mask += (m_dcPowerOnBoot[channel].getState() == ISS_ON ? '1' : '0');
 
-        for (int channel = 0; channel < ev.count; ++channel)
+        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
             mask += (ev.states[channel] ? '1' : '0');
     }
 
@@ -883,50 +814,44 @@ bool Power::processSwitchForPowerOnBoot(SwitchEvent &ev)
 bool Power::CyclePower()
 {
     LOG_INFO("Cycling power ports...");
-    bool ok = doCyclePower();
+
+    // Query which ports are currently on.
+    bool ok = m_device.query(m_powerStatus);
+
+    if (ok)
+    {
+        // Turn off all power ports
+        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
+            ok = setDcEnabled(channel, false) && ok;
+
+        // Turn off all adjustable voltage ports
+        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+            ok = setAdjusterEnabled(channel, false) && ok;
+
+        // Delay. Suspending the thread isn't pretty, but it has the advantage of
+        // preventing the client from altering the port states while a power cycle
+        // is in progress.
+        usleep(m_config.powerCycleMsDelay * 1000u);
+
+        // Turn on only the power ports that were previously on.
+        for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
+        {
+            if (m_powerStatus.dcOn[channel])
+                ok = setDcEnabled(channel, true) && ok;
+        }
+
+        // Turn on only the adjustable voltage ports that were previously on.
+        for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
+        {
+            if (m_powerStatus.adjustableOn[channel])
+                ok = setAdjusterEnabled(channel, true) && ok;
+        }
+    }
 
     if (ok)
         LOG_INFO("Cycling completed");
     else
         LOG_WARN("Errors occurred during port power cycling. Please try again.");
-
-    return ok;
-}
-
-//------------------------------------------------------------------------------
-bool Power::doCyclePower()
-{
-    // Query which ports are currently on.
-    if (!m_device.query(m_powerStatus))
-        return false;
-
-    // Turn off all power ports
-    bool ok = true;
-    for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
-        ok = setDcEnabled(channel, false) && ok;
-
-    // Turn off all adjustable voltage ports
-    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
-        ok = setAdjusterEnabled(channel, false) && ok;
-
-    // Delay. Suspending the thread isn't pretty, but it has the advantage of
-    // preventing the client from altering the port states while a power cycle
-    // is in progress.
-    usleep(m_config.powerCycleMsDelay * 1000u);
-
-    // Turn on only the power ports that were previously on.
-    for (unsigned channel = 0; channel < m_config.dcPortCount; ++channel)
-    {
-        if (m_powerStatus.dcOn[channel])
-            ok = setDcEnabled(channel, true) && ok;
-    }
-
-    // Turn on only the adjustable voltage ports that were previously on.
-    for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
-    {
-        if (m_powerStatus.adjustableOn[channel])
-            ok = setAdjusterEnabled(channel, true) && ok;
-    }
 
     return ok;
 }
@@ -965,7 +890,7 @@ void Power::updatePowerReadings()
     if (auto outcome = m_device.poll(info); outcome.has_value())
         return;
 
-    updateNumbers(PowerSensorsNP, info.values);
+    setNumbers(PowerSensorsNP, info.values);
 }
 
 //------------------------------------------------------------------------------
@@ -1005,13 +930,10 @@ void Power::updateAutoDewSettings()
 
     {
         std::vector<unsigned> perPortAggresseiveness(m_config.dewHeaterCount);
-        bool ok = m_device.query("DAP", perPortAggresseiveness);
-        if (ok)
-        {
-            for (unsigned channel = 0; channel < m_config.dewHeaterCount; ++channel)
-                m_perPortAutoDewAggr[channel].setValue(perPortAggresseiveness.at(channel));
-        }
-        m_perPortAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
+        if (m_device.query("DAP", perPortAggresseiveness))
+            setNumbers(m_perPortAutoDewAggr, perPortAggresseiveness);
+        else
+            m_perPortAutoDewAggr.setState(IPS_ALERT);
         m_perPortAutoDewAggr.apply();
     }
 }
@@ -1192,12 +1114,9 @@ void Power::updateUsbPowerOnBoot()
     bool ok = m_device.query(info);
 
     if (ok)
-    {
-        for (unsigned channel = 0; channel < m_config.usbPortCount; ++channel)
-            m_usbPowerOnBoot[channel].setState(info.on[channel] ? ISS_ON : ISS_OFF);
-    }
-
-    m_usbPowerOnBoot.setState(ok ? IPS_OK : IPS_ALERT);
+        setSwitches(m_usbPowerOnBoot, info.on);
+    else
+        m_usbPowerOnBoot.setState(IPS_ALERT);
     m_usbPowerOnBoot.apply();
 }
 
@@ -1212,7 +1131,7 @@ void Power::updateUsbStatus()
     if (auto outcome = m_device.poll(m_usbStatus); outcome.has_value())
         return;
 
-    updateSwitches(PI::USBPortSP, m_usbStatus.on);
+    setSwitches(PI::USBPortSP, m_usbStatus.on);
     return;
 }
 
@@ -1284,7 +1203,7 @@ bool Focuser::SyncFocuser(uint32_t ticks)
 //------------------------------------------------------------------------------
 bool Focuser::SetFocuserBacklash(int32_t steps)
 {
-    // PPBADV3 doesn't have explicit backlash command in documentation
+    // Device doesn't have explicit backlash command in documentation.
     // TODO: Handle this in software
     INDI_UNUSED(steps);
     LOG_WARN("Focuser backlash is not supported");
@@ -1294,7 +1213,7 @@ bool Focuser::SetFocuserBacklash(int32_t steps)
 //------------------------------------------------------------------------------
 bool Focuser::SetFocuserBacklashEnabled(bool enabled)
 {
-    // PPBADV3 doesn't have explicit backlash command in documentation
+    // Device doesn't have explicit backlash command in documentation
     INDI_UNUSED(enabled);
     LOG_WARN("Focuser backlash is not supported");
     return true;
@@ -1364,9 +1283,9 @@ void Focuser::updateSettings()
     ok = m_device.query("MHLD", *setting++) and ok;
 
     if (ok)
-        updateNumbers(m_settings, settings);
-
-    m_settings.setState(ok ? IPS_OK : IPS_ALERT);
+        setNumbers(m_settings, settings);
+    else
+        m_settings.setState(IPS_ALERT);
     m_settings.apply();
 }
 
@@ -1474,8 +1393,8 @@ IPState Weather::updateWeather()
     if (info.sensorOk)
     {
         WI::setParameterValue("WEATHER_TEMPERATURE", info.temperature);
-        WI::setParameterValue("WEATHER_HUMIDITY", info.humidity);
-        WI::setParameterValue("WEATHER_DEWPOINT", info.sensorOk);
+        WI::setParameterValue("WEATHER_HUMIDITY",    info.humidity);
+        WI::setParameterValue("WEATHER_DEWPOINT",    info.sensorOk);
 
         if (WI::syncCriticalParameters())
             WI::critialParametersLP.apply();
@@ -1536,10 +1455,10 @@ void System::init()
     m_reboot[0].fill("REBOOT", "Reboot Device", ISS_OFF);
     m_reboot.fill(m_device.name(), "REBOOT_DEVICE", "Device", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
 
-    m_info[kFirmware].fill("FIRMWARE", "Firmware", "N/A");
-    m_info[kSerial].fill("SERIAL", "Serial", "N/A");
-    m_info[kRevision].fill("REVISION", "Revision", "N/A");
-    m_info[kUptime].fill("UPTIME", "Uptime (s)", "N/A");
+    m_info[kFirmware].fill("FIRMWARE", "Firmware",   "N/A");
+    m_info[kSerial  ].fill("SERIAL",   "Serial",     "N/A");
+    m_info[kRevision].fill("REVISION", "Revision",   "N/A");
+    m_info[kUptime  ].fill("UPTIME",   "Uptime (s)", "N/A");
     m_info.fill(m_device.name(), "DEVICE_INFO", "Information", kDeviceGroupTab, IP_RO, 60, IPS_IDLE);
 
     m_consumption[kAvgAmps  ].fill("CONSUMPTION_AVG_AMPS",   "Avg. Amps",  "%4.2f", 0, 999, 100, 0);
@@ -1556,7 +1475,6 @@ void System::updateProperties(bool connected, const std::string &deviceIdentifie
         m_device.defineProperty(m_info);
         m_device.defineProperty(m_consumption);
         m_device.defineProperty(m_reboot);
-
         updateDeviceInfo(deviceIdentifier);
     }
     else
@@ -1648,7 +1566,7 @@ void System::updateConsumption()
     if (auto outcome = m_device.poll(info); outcome.has_value())
         return;
 
-    updateNumbers(m_consumption, info.stats);
+    setNumbers(m_consumption, info.stats);
     m_info[kUptime].setText(info.uptime);
     m_info.apply();
 }
@@ -1707,14 +1625,11 @@ bool Device::ISNewSwitch(const char * dev, const char * name, ISState * states, 
     if (dev && std::string_view(dev) == getDeviceName())
     {
         SwitchEvent event{dev, name, states, names, n};
-
-        if (m_power.onSwitch(event))
-            return true;
-        if (m_focuser.onSwitch(event))
-            return true;
-        if (m_weather.onSwitch(event))
-            return true;
-        if (m_system.onSwitch(event))
+        bool done = m_power.onSwitch(event) ||
+                    m_focuser.onSwitch(event) ||
+                    m_weather.onSwitch(event) ||
+                    m_system.onSwitch(event);
+        if (done)
             return true;
     }
 
@@ -1727,12 +1642,10 @@ bool Device::ISNewNumber(const char * dev, const char * name, double values[], c
     if (dev && std::string_view(dev) == getDeviceName())
     {
         NumberEvent event{dev, name, values, names, n};
-
-        if (m_power.onNumber(event))
-            return true;
-        if (m_focuser.onNumber(event))
-            return true;
-        if (m_weather.onNumber(event))
+        bool done = m_power.onNumber(event) ||
+                    m_focuser.onNumber(event) ||
+                    m_weather.onNumber(event);
+        if (done)
             return true;
     }
 
@@ -1745,7 +1658,7 @@ bool Device::ISNewText(const char * dev, const char * name, char * texts[], char
     if (dev && std::string_view(dev) == getDeviceName())
     {
         TextEvent event{dev, name, texts, names, n};
-        if (m_power.onText(event)) // USB/Power labels
+        if (m_power.onText(event))
             return true;
     }
 

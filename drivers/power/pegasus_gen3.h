@@ -285,7 +285,11 @@ class Link
     public:
         void setDeviceName(std::string deviceName) { m_deviceName = std::move(deviceName); }
 
-        void connect(Tty *tty) { m_tty = tty; }
+        void connect(Tty *tty)
+        {
+            m_tty = tty;
+            m_responseCache.clear();
+        }
 
         void drain();
 
@@ -561,7 +565,6 @@ class Power : public INDI::PowerInterface
 
         // Power Cycle
         bool CyclePower() override;
-        bool doCyclePower();
 
         // LED
         bool SetLEDEnabled(bool enabled) override;
