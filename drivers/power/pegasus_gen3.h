@@ -473,11 +473,12 @@ struct PowerConfig
 {
     struct AdjustableConfig
     {
+        std::string label;
+        std::string format = "%.1f";
         float min = 5;
         float max = 12;
         float step = 1;
         float initial = 12;
-        const char *format = "%.1f";
     };
 
     unsigned dcPortCount = 0;

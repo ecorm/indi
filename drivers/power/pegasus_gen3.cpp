@@ -645,15 +645,18 @@ void Power::initPowerInterface()
     for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
     {
         const auto &config = m_config.adjusters[channel];
-        std::string port = std::to_string(channel + 1);
-        PI::VariableChannelLabelsTP[channel].setLabel("Adj Out " + port);
+
+        PI::VariableChannelsSP[channel].setLabel(config.label);
+        PI::VariableChannelLabelsTP[channel].setLabel(config.label);
+        PI::VariableChannelVoltsNP[channel].setLabel(config.label);
+
         PI::VariableChannelVoltsNP[channel].setMinMax(config.min, config.max);
         PI::VariableChannelVoltsNP[channel].setValue(config.initial);
         PI::VariableChannelVoltsNP[channel].setStep(config.step);
         PI::VariableChannelVoltsNP[channel].setFormat(config.format);
     }
 
-    // Populate PI::USBPortLabelsTP with custom labels
+    // Populate PI::USBPortLabelsTP with labels
     for (unsigned channel = 0; channel < m_config.usbPortCount; ++channel)
         PI::USBPortLabelsTP[channel].setLabel("USB Port " + std::to_string(channel + 1));
 }
@@ -784,7 +787,7 @@ void Power::initPowerOnBoot()
     for (unsigned channel = 0; channel < m_config.adjusters.size(); ++channel)
     {
         std::string port = std::to_string(channel + 1);
-        m_adjusterPowerOnBoot[channel].fill("VARIABLE_PORT_" + port, "Adjustable Voltage Port " + port, ISS_ON);
+        m_adjusterPowerOnBoot[channel].fill("VARIABLE_PORT_" + port, m_config.adjusters[channel].label, ISS_ON);
     }
 
     m_adjusterPowerOnBoot.fill(m_device.name(), "VARIABLE_POWER_ON_BOOT", "Power On Boot", VARIABLE_TAB,

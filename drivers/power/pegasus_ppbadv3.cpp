@@ -54,7 +54,7 @@ PPBADV3::Config PPBADV3::config()
     config.driverVersionMinor = 0;
 
     config.power.dcPortCount       = 4;
-    config.power.adjusters         = {{5, 19, 1, 12, "%.1f"}};
+    config.power.adjusters         = {{"Adj 5-19V", "%.1f", 5, 19, 1, 12}};
     config.power.powerCycleMsDelay = 1000;
     config.power.dewHeaterCount    = 2;
     config.power.usbPortCount      = 6;
