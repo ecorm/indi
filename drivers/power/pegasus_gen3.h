@@ -569,11 +569,12 @@ class Power : public INDI::PowerInterface
         void updatePowerReadings();
 
         // Dew Heaters
-        void initAutoDewSettings();
+        void initExtraDewSettings();
         void updateAutoDewSettings();
         bool SetDewPort(size_t port, bool enabled, double dutyCycle) override;
         bool SetAutoDewEnabled(size_t port, bool enabled) override;
         bool processNumberForAutoDew(NumberEvent& ev);
+        bool processSwitchForPersistDewLevels(SwitchEvent& ev);
 
         // PWM
         void initPwm();
@@ -597,6 +598,7 @@ class Power : public INDI::PowerInterface
         INDI::PropertySwitch m_dcPowerOnBoot;
         INDI::PropertySwitch m_adjusterPowerOnBoot;
         INDI::PropertySwitch m_usbPowerOnBoot;
+        INDI::PropertySwitch m_persistDewLevels{1};
         INDI::PropertyNumber m_globalAutoDewAggr{1};
         INDI::PropertyNumber m_perPortAutoDewAggr;
         INDI::PropertyNumber m_pwmFrequency{1};

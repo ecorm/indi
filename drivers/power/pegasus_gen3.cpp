@@ -48,6 +48,9 @@ namespace
 // Property Update Helpers
 //==============================================================================
 
+// TODO: There already is a built-in convenience function.
+// These may not be needed.
+
 //------------------------------------------------------------------------------
 template <typename P>
 bool updateSwitch(P prop, bool state, unsigned index = 0, IPState status = IPS_OK)
@@ -551,7 +554,7 @@ void Power::init()
 {
     initPowerInterface();
     initPowerOnBoot();
-    initAutoDewSettings();
+    initExtraDewSettings();
     initPwm();
     initUsbPowerOnBoot();
 }
@@ -568,6 +571,7 @@ void Power::updateProperties(bool connected)
         m_device.defineProperty(m_globalAutoDewAggr);
         m_device.defineProperty(m_perPortAutoDewAggr);
         m_device.defineProperty(m_pwmFrequency);
+        m_device.defineProperty(m_persistDewLevels);
         m_device.defineProperty(m_usbPowerOnBoot);
 
         updatePowerOnBoot();
@@ -582,6 +586,7 @@ void Power::updateProperties(bool connected)
         m_device.deleteProperty(m_globalAutoDewAggr);
         m_device.deleteProperty(m_perPortAutoDewAggr);
         m_device.deleteProperty(m_pwmFrequency);
+        m_device.deleteProperty(m_persistDewLevels);
         m_device.deleteProperty(m_usbPowerOnBoot);
     }
 }
@@ -595,21 +600,18 @@ void Power::save(FILE *fp)
 //------------------------------------------------------------------------------
 bool Power::onSwitch(SwitchEvent &ev)
 {
-    if (processSwitchForPowerOnBoot(ev))
-        return true;
-    if (processSwitchForUsbPowerOnBoot(ev))
-        return true;
-    return PI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
+    return processSwitchForPowerOnBoot(ev) ||
+           processSwitchForPersistDewLevels(ev) ||
+           processSwitchForUsbPowerOnBoot(ev) ||
+           PI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
 }
 
 //------------------------------------------------------------------------------
 bool Power::onNumber(NumberEvent &ev)
 {
-    if (processNumberForAutoDew(ev))
-        return true;
-    if (processNumberForPwmFreq(ev))
-        return true;
-    return PI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
+    return processNumberForAutoDew(ev) ||
+           processNumberForPwmFreq(ev) ||
+           PI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
 
 //------------------------------------------------------------------------------
@@ -662,14 +664,26 @@ bool Power::updatePowerPortStatus()
     if (auto outcome = m_device.poll(m_powerStatus); outcome.has_value())
         return *outcome;
 
-    if (m_config.dcPortCount > 0)
-        updateSwitches(PowerChannelsSP, m_powerStatus.dcOn);
+    updateSwitches(PowerChannelsSP, m_powerStatus.dcOn);
 
-    if (!m_config.adjusters.empty())
-        updateSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
+    updateSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
 
-    if (m_config.dewHeaterCount > 0)
-        updateNumbers(DewChannelDutyCycleNP, m_powerStatus.dewLevel);
+    for (unsigned channel = 0; channel < m_powerStatus.dewLevel.size(); ++channel)
+    {
+        unsigned level = m_powerStatus.dewLevel.at(channel);
+        bool on = level > 0;
+
+        DewChannelsSP[channel].setState(on ? ISS_ON : ISS_OFF);
+
+        // The device does not expose an on/off command for the dew ports. To
+        // turn off a dew port in manual mode, a 0% duty cyle command is sent.
+        // So when the device reports a 0% duty cycle, treat that as "off" and
+        // don't clobber the current duty cycle property.
+        if (on)
+            DewChannelDutyCycleNP[channel].setValue(level);
+    }
+    DewChannelsSP.setState(IPS_OK);
+    DewChannelsSP.apply();
 
     return true;
 }
@@ -952,13 +966,13 @@ void Power::updatePowerReadings()
 }
 
 //------------------------------------------------------------------------------
-void Power::initAutoDewSettings()
+void Power::initExtraDewSettings()
 {
-    // Global
+    // Global Dew Aggressiveness
     m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (1-10)", "%.f", 1, 10, 1, 5);
     m_globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
-    // Per port
+    // Per-Port Dew Aggressiveness
     for (unsigned i = 0; i < m_config.dewHeaterCount; ++i)
     {
         std::string port = std::to_string(i + 1);
@@ -966,6 +980,12 @@ void Power::initAutoDewSettings()
     }
 
     m_perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
+
+    // Duty Cycles on Boot
+    m_persistDewLevels[0].fill("PERSIST_DEW_LEVELS_ON_BOOT", "Store Current Duty Cycles");
+    m_persistDewLevels.fill(m_device.name(), "DEW_LEVELS_ON_BOOT", "Duty Cycles On Boot",
+                            DEW_TAB, IP_WO, ISR_ATMOST1, 60, IPS_IDLE);
+
 }
 
 //------------------------------------------------------------------------------
@@ -1060,6 +1080,28 @@ bool Power::processNumberForAutoDew(NumberEvent &ev)
     }
 
     return false;
+}
+
+//------------------------------------------------------------------------------
+bool Power::processSwitchForPersistDewLevels(SwitchEvent &ev)
+{
+    if (!m_persistDewLevels.isNameMatch(ev.propertyName))
+        return false;
+
+    if (ev.states[0] == ISS_OFF)
+        return true;
+
+    m_persistDewLevels.setState(IPS_BUSY);
+    Message response = m_device.link().request("DSTR");
+    bool ok = response == "DSTR:1";
+    m_persistDewLevels.setState(ok ? IPS_OK : IPS_ALERT);
+    m_persistDewLevels[0].setState(ISS_OFF);
+    m_persistDewLevels.apply();
+
+    if (!ok && response.ok())
+        LOGF_WARN("Invalid response <%s> to <DSTR> command", response.c_str());
+
+    return true;
 }
 
 //------------------------------------------------------------------------------
@@ -1290,9 +1332,8 @@ bool Focuser::onSwitch(SwitchEvent &ev)
 //------------------------------------------------------------------------------
 bool Focuser::onNumber(NumberEvent &ev)
 {
-    if (processNumberForSettings(ev))
-        return true;
-    return FI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
+    return processNumberForSettings(ev) ||
+           FI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
 
 //------------------------------------------------------------------------------
