@@ -49,7 +49,7 @@ PPBADV3::Config PPBADV3::config()
 {
     Config config;
 
-    config.sku = "PPBADV3";
+    config.deviceName = "PPBAdvanceV3";
     config.driverVersionMajor = 1;
     config.driverVersionMinor = 0;
 

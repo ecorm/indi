@@ -598,7 +598,7 @@ class Power : public INDI::PowerInterface
         INDI::PropertySwitch m_dcPowerOnBoot;
         INDI::PropertySwitch m_adjusterPowerOnBoot;
         INDI::PropertySwitch m_usbPowerOnBoot;
-        INDI::PropertySwitch m_persistDewLevels{1};
+        INDI::PropertySwitch m_saveStartupDewLevels{1};
         INDI::PropertyNumber m_globalAutoDewAggr{1};
         INDI::PropertyNumber m_perPortAutoDewAggr;
         INDI::PropertyNumber m_pwmFrequency{1};
@@ -645,12 +645,12 @@ class Weather : public INDI::WeatherInterface
     public:
         Weather(DeviceContext device);
 
-        IPState updateWeather() override { return IPS_OK; }
+        IPState updateWeather() override;
 
         void init();
         void updateProperties(bool connected);
+        bool onSwitch(SwitchEvent& ev);
         bool onNumber(NumberEvent& ev);
-        bool onTick();
         void save(FILE *fp);
 
     private:
@@ -665,25 +665,25 @@ class System
         System(DeviceContext device);
 
         void init();
-        void updateProperties(bool connected);
+        void updateProperties(bool connected, const std::string& deviceIdentifier);
         bool onSwitch(SwitchEvent& event);
         void onTick();
 
     private:
-        enum : unsigned { kVersion, kUptime, kFirmwareItemCount };
+        enum : unsigned { kFirmware, kSerial, kRevision, kUptime, kInfoItemCount };
         enum : unsigned { kAvgAmps, kAmpHours, kWattHours, kConsumptionItemCount };
 
         // Needed for logging macros
         const char *getDeviceName() const { return m_device.name(); }
 
-        void updateFirmwareVersion();
+        void updateDeviceInfo(const std::string &deviceIdentifier);
         void updateConsumption();
 
-        static constexpr const char *kFirmwareGroupLabel = "Firmware";
-        INDI::PropertyText m_firmware{kFirmwareItemCount};
+        static constexpr const char *kDeviceGroupTab = "Device";
+        INDI::PropertySwitch m_reboot{1};
+        INDI::PropertyText m_info{kInfoItemCount};
         INDI::PropertyText m_uptime{1};
         INDI::PropertyNumber m_consumption{kConsumptionItemCount};
-        INDI::PropertySwitch m_reboot{1};
         DeviceContext m_device;
 };
 
@@ -695,7 +695,7 @@ class System
 //------------------------------------------------------------------------------
 struct DeviceConfig
 {
-    std::string sku;
+    std::string deviceName;
     uint16_t driverVersionMajor = 0;
     std::uint16_t driverVersionMinor = 0;
     PowerConfig power;
@@ -745,6 +745,7 @@ class Device : public INDI::DefaultDevice
 
         Config m_config;
         std::string m_deviceName;
+        std::string m_deviceId;
         ContextProvider m_contextProvider;
         std::optional<Tty> m_tty;
         Link m_link;

@@ -571,7 +571,7 @@ void Power::updateProperties(bool connected)
         m_device.defineProperty(m_globalAutoDewAggr);
         m_device.defineProperty(m_perPortAutoDewAggr);
         m_device.defineProperty(m_pwmFrequency);
-        m_device.defineProperty(m_persistDewLevels);
+        m_device.defineProperty(m_saveStartupDewLevels);
         m_device.defineProperty(m_usbPowerOnBoot);
 
         updatePowerOnBoot();
@@ -586,7 +586,7 @@ void Power::updateProperties(bool connected)
         m_device.deleteProperty(m_globalAutoDewAggr);
         m_device.deleteProperty(m_perPortAutoDewAggr);
         m_device.deleteProperty(m_pwmFrequency);
-        m_device.deleteProperty(m_persistDewLevels);
+        m_device.deleteProperty(m_saveStartupDewLevels);
         m_device.deleteProperty(m_usbPowerOnBoot);
     }
 }
@@ -969,22 +969,22 @@ void Power::updatePowerReadings()
 void Power::initExtraDewSettings()
 {
     // Global Dew Aggressiveness
-    m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (1-10)", "%.f", 1, 10, 1, 5);
+    m_globalAutoDewAggr[0].fill("AUTO_DEW_AGG_VALUE", "Global (1-10)", "%.f", 1, 10, 1, 8);
     m_globalAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG", "Auto Dew Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
     // Per-Port Dew Aggressiveness
     for (unsigned i = 0; i < m_config.dewHeaterCount; ++i)
     {
         std::string port = std::to_string(i + 1);
-        m_perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (0-10)", "%.f", 0, 10, 1, 5);
+        m_perPortAutoDewAggr[i].fill("AUTO_DEW_AGG_" + port, "Port " + port + " (0-10)", "%.f", 0, 10, 1, 8);
     }
 
     m_perPortAutoDewAggr.fill(m_device.name(), "AUTO_DEW_AGG_PER_PORT", "Per-Port Agg", DEW_TAB, IP_RW, 60, IPS_IDLE);
 
-    // Duty Cycles on Boot
-    m_persistDewLevels[0].fill("PERSIST_DEW_LEVELS_ON_BOOT", "Store Current Duty Cycles");
-    m_persistDewLevels.fill(m_device.name(), "DEW_LEVELS_ON_BOOT", "Duty Cycles On Boot",
-                            DEW_TAB, IP_WO, ISR_ATMOST1, 60, IPS_IDLE);
+    // Dew Levels On Boot
+    m_saveStartupDewLevels[0].fill("SAVE_DEW_BOOT_LEVELS", "Save Boot Values");
+    m_saveStartupDewLevels.fill(m_device.name(), "STARTUP_DEW_LEVELS", "Startup Dew Levels",
+                                DEW_TAB, IP_WO, ISR_ATMOST1, 60, IPS_IDLE);
 
 }
 
@@ -1085,18 +1085,18 @@ bool Power::processNumberForAutoDew(NumberEvent &ev)
 //------------------------------------------------------------------------------
 bool Power::processSwitchForPersistDewLevels(SwitchEvent &ev)
 {
-    if (!m_persistDewLevels.isNameMatch(ev.propertyName))
+    if (!m_saveStartupDewLevels.isNameMatch(ev.propertyName))
         return false;
 
     if (ev.states[0] == ISS_OFF)
         return true;
 
-    m_persistDewLevels.setState(IPS_BUSY);
+    m_saveStartupDewLevels.setState(IPS_BUSY);
     Message response = m_device.link().request("DSTR");
     bool ok = response == "DSTR:1";
-    m_persistDewLevels.setState(ok ? IPS_OK : IPS_ALERT);
-    m_persistDewLevels[0].setState(ISS_OFF);
-    m_persistDewLevels.apply();
+    m_saveStartupDewLevels.setState(ok ? IPS_OK : IPS_ALERT);
+    m_saveStartupDewLevels[0].setState(ISS_OFF);
+    m_saveStartupDewLevels.apply();
 
     if (!ok && response.ok())
         LOGF_WARN("Invalid response <%s> to <DSTR> command", response.c_str());
@@ -1444,29 +1444,7 @@ Weather::Weather(DeviceContext device)
 {}
 
 //------------------------------------------------------------------------------
-void Weather::init()
-{
-    WI::initProperties(kGroupLabel, kGroupLabel);
-    addParameter("WEATHER_TEMPERATURE", "Temperature (C)", -15,  35, 15);
-    addParameter("WEATHER_HUMIDITY",    "Humidity %",        0, 100, 15);
-    addParameter("WEATHER_DEWPOINT",    "Dew Point (C)",     0, 100, 15);
-    setCriticalParameter("WEATHER_TEMPERATURE");
-}
-
-//------------------------------------------------------------------------------
-void Weather::updateProperties(bool)
-{
-    WI::updateProperties();
-}
-
-//------------------------------------------------------------------------------
-bool Weather::onNumber(NumberEvent &ev)
-{
-    return WI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
-}
-
-//------------------------------------------------------------------------------
-bool Weather::onTick()
+IPState Weather::updateWeather()
 {
     // TODO: UPB3 code remarks that "ES data may not always be available"
 
@@ -1488,7 +1466,7 @@ bool Weather::onTick()
 
     EnvironmentReadings info;
     if (auto outcome = m_device.poll(info); outcome.has_value())
-        return *outcome;
+        return *outcome ? IPS_OK : IPS_ALERT;
 
     if (info.sensorOk)
     {
@@ -1502,7 +1480,35 @@ bool Weather::onTick()
 
     WI::ParametersNP.setState(info.sensorOk ? IPS_OK : IPS_ALERT);
     WI::ParametersNP.apply();
-    return true;
+    return info.sensorOk ? IPS_OK : IPS_ALERT;
+}
+
+//------------------------------------------------------------------------------
+void Weather::init()
+{
+    WI::initProperties(kGroupLabel, kGroupLabel);
+    addParameter("WEATHER_TEMPERATURE", "Temperature (C)", -15,  35, 15);
+    addParameter("WEATHER_HUMIDITY",    "Humidity %",        0, 100, 15);
+    addParameter("WEATHER_DEWPOINT",    "Dew Point (C)",     0, 100, 15);
+    setCriticalParameter("WEATHER_TEMPERATURE");
+}
+
+//------------------------------------------------------------------------------
+void Weather::updateProperties(bool)
+{
+    WI::updateProperties();
+}
+
+//------------------------------------------------------------------------------
+bool Weather::onSwitch(SwitchEvent &ev)
+{
+    return WI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
+}
+
+//------------------------------------------------------------------------------
+bool Weather::onNumber(NumberEvent &ev)
+{
+    return WI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
 
 //------------------------------------------------------------------------------
@@ -1524,33 +1530,35 @@ System::System(DeviceContext device)
 //------------------------------------------------------------------------------
 void System::init()
 {
-    m_firmware[kVersion].fill("VERSION", "Version", "NA");
-    m_firmware[kUptime].fill("UPTIME", "Uptime (s)", "NA");
-    m_firmware.fill(m_device.name(), "FIRMWARE_INFO", kFirmwareGroupLabel, kFirmwareGroupLabel, IP_RO, 60, IPS_IDLE);
-
     m_reboot[0].fill("REBOOT", "Reboot Device", ISS_OFF);
     m_reboot.fill(m_device.name(), "REBOOT_DEVICE", "Device", MAIN_CONTROL_TAB, IP_RW, ISR_ATMOST1, 60, IPS_IDLE);
 
+    m_info[kFirmware].fill("FIRMWARE", "Firmware", "N/A");
+    m_info[kSerial].fill("SERIAL", "Serial", "N/A");
+    m_info[kRevision].fill("REVISION", "Revision", "N/A");
+    m_info[kUptime].fill("UPTIME", "Uptime (s)", "N/A");
+    m_info.fill(m_device.name(), "DEVICE_INFO", "Information", kDeviceGroupTab, IP_RO, 60, IPS_IDLE);
+
     m_consumption[kAvgAmps  ].fill("CONSUMPTION_AVG_AMPS",   "Avg. Amps",  "%4.2f", 0, 999, 100, 0);
-    m_consumption[kAmpHours ].fill("CONSUMPTION_AMP_HOURS",  "Amp Hours",  "%4.2f", 0, 999, 100, 0);
-    m_consumption[kWattHours].fill("CONSUMPTION_WATT_HOURS", "Watt Hours", "%4.2f", 0, 999, 100, 0);
-    m_consumption.fill(m_device.name(), "POWER_CONSUMPTION", "Consumption", MAIN_CONTROL_TAB, IP_RO, 60, IPS_IDLE);
+    m_consumption[kAmpHours ].fill("CONSUMPTION_AMP_HOURS",  "Amp-Hours",  "%4.2f", 0, 999, 100, 0);
+    m_consumption[kWattHours].fill("CONSUMPTION_WATT_HOURS", "Watt-Hours", "%4.2f", 0, 999, 100, 0);
+    m_consumption.fill(m_device.name(), "POWER_CONSUMPTION", "Consumption", kDeviceGroupTab, IP_RO, 60, IPS_IDLE);
 }
 
 //------------------------------------------------------------------------------
-void System::updateProperties(bool connected)
+void System::updateProperties(bool connected, const std::string &deviceIdentifier)
 {
     if (connected)
     {
-        m_device.defineProperty(m_firmware);
+        m_device.defineProperty(m_info);
         m_device.defineProperty(m_consumption);
         m_device.defineProperty(m_reboot);
 
-        updateFirmwareVersion();
+        updateDeviceInfo(deviceIdentifier);
     }
     else
     {
-        m_device.deleteProperty(m_firmware);
+        m_device.deleteProperty(m_info);
         m_device.deleteProperty(m_consumption);
         m_device.deleteProperty(m_reboot);
     }
@@ -1578,17 +1586,42 @@ void System::onTick()
 }
 
 //------------------------------------------------------------------------------
-void System::updateFirmwareVersion()
+void System::updateDeviceInfo(const std::string &deviceIdentifier)
 {
+    // Device id format: PPBADV3_A1B2C3_A
+    //   serial = PPBADV3A1B2C3
+    //   revision = A
+
+    // Serial
+    std::string serial;
+    std::string_view id(deviceIdentifier);
+    auto pos1 = id.find('_');
+    if (pos1 != 0 && pos1 != std::string_view::npos)
+        serial += id.substr(0, pos1);
+    auto pos2 = id.find('_', ++pos1);
+    if (pos2 != pos1 && pos2 != std::string_view::npos)
+        serial += id.substr(pos1, pos2 - pos1);
+    if (!serial.empty())
+        m_info[kSerial].setText(serial);
+
+    // Revision
+    std::string revision(id.substr(++pos2));
+    if (!revision.empty())
+        m_info[kRevision].setText(revision);
+
+    // Firmware
     // Response: PV:<version>
+    m_info.setState(IPS_BUSY);
     std::string version;
-    if (!m_device.query("PV", version))
-        return;
+    bool ok = m_device.query("PV", version);
+    if (ok)
+    {
+        LOGF_INFO("Detected firmware %s", version.c_str());
+        m_info[kFirmware].setText(version);
+    }
 
-    LOGF_INFO("Detected firmware %s", version.c_str());
-
-    m_firmware[kVersion].setText(version);
-    m_firmware.apply();
+    m_info.setState(ok ? IPS_OK : IPS_ALERT);
+    m_info.apply();
 }
 
 //------------------------------------------------------------------------------
@@ -1613,7 +1646,8 @@ void System::updateConsumption()
         return;
 
     updateNumbers(m_consumption, info.stats);
-    updateText(m_firmware, info.uptime, kUptime);
+    m_info[kUptime].setText(info.uptime);
+    m_info.apply();
 }
 
 
@@ -1625,7 +1659,7 @@ void System::updateConsumption()
 Device::Device(const Config &config) :
     INDI::DefaultDevice(),
     m_config(config),
-    m_deviceName("Pegasus " + config.sku),
+    m_deviceName("Pegasus " + config.deviceName),
     m_contextProvider(this),
     m_power(DeviceContext{this, m_contextProvider, m_link}, config.power),
     m_focuser(DeviceContext{this, m_contextProvider, m_link}),
@@ -1644,6 +1678,7 @@ const char * Device::getDefaultName()
 //------------------------------------------------------------------------------
 bool Device::handshake()
 {
+    m_deviceId.clear();
     m_tty.emplace(m_serialConnection->getPortFD());
     m_link.setDeviceName(getDeviceName());
     m_link.connect(&m_tty.value());
@@ -1657,6 +1692,7 @@ bool Device::handshake()
         return false;
     }
 
+    m_deviceId = response.view();
     m_setupComplete = false;
     return true;
 }
@@ -1672,6 +1708,8 @@ bool Device::ISNewSwitch(const char * dev, const char * name, ISState * states, 
         if (m_power.onSwitch(event))
             return true;
         if (m_focuser.onSwitch(event))
+            return true;
+        if (m_weather.onSwitch(event))
             return true;
         if (m_system.onSwitch(event))
             return true;
@@ -1733,7 +1771,6 @@ void Device::TimerHit()
     if (m_power.onTick())
     {
         m_focuser.onTick();
-        m_weather.onTick();
         m_system.onTick();
     }
 
@@ -1776,7 +1813,7 @@ bool Device::updateProperties()
     m_power.updateProperties(connected);
     m_focuser.updateProperties(connected);
     m_weather.updateProperties(connected);
-    m_system.updateProperties(connected);
+    m_system.updateProperties(connected, m_deviceId);
 
     m_setupComplete = isConnected();
 
