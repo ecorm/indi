@@ -50,7 +50,7 @@ namespace
 
 //------------------------------------------------------------------------------
 template <typename P>
-void setSwitch(P prop, bool state, unsigned index = 0, bool ok = true)
+void setSwitch(P prop, bool state, bool ok = true, unsigned index = 0)
 {
     if (ok)
     {
@@ -86,12 +86,12 @@ void setSwitches(P &prop, const Range &states, bool ok = true)
 
 //------------------------------------------------------------------------------
 template <typename P, typename T>
-void setNumber(P &prop, T value, unsigned index = 0, bool ok = true)
+void setNumber(P &prop, T value, bool ok = true, unsigned index = 0)
 {
     if (ok)
     {
         if (index >= prop.size())
-            throw std::out_of_range("PegasusAstro::setSwitch - index out of range");
+            throw std::out_of_range("PegasusAstro::setNumber - index out of range");
         prop[index].setValue(value);
         prop.setState(IPS_OK);
     }
@@ -122,12 +122,12 @@ void setNumbers(P &prop, const Range &values, bool ok = true)
 
 //------------------------------------------------------------------------------
 template <typename P, typename T>
-void setText(P &prop, const T &text, unsigned index = 0, bool ok = true)
+void setText(P &prop, const T &text, bool ok = true, unsigned index = 0)
 {
     if (ok)
     {
         if (index >= prop.size())
-            throw std::out_of_range("PegasusAstro::setSwitch - index out of range");
+            throw std::out_of_range("PegasusAstro::setText - index out of range");
         prop[index].setText(text);
         prop.setState(IPS_OK);
     }
@@ -542,7 +542,7 @@ void Power::init()
 }
 
 //------------------------------------------------------------------------------
-void Power::updateProperties(bool connected)
+void Power::update(bool connected)
 {
     PI::updateProperties();
 
@@ -571,6 +571,15 @@ void Power::updateProperties(bool connected)
         m_device.deleteProperty(m_saveStartupDewLevels);
         m_device.deleteProperty(m_usbPowerOnBoot);
     }
+}
+
+//------------------------------------------------------------------------------
+void Power::poll()
+{
+    pollPowerPorts();
+    pollAdjusters();
+    pollPowerReadings();
+    pollUsb();
 }
 
 //------------------------------------------------------------------------------
@@ -603,18 +612,6 @@ bool Power::onText(TextEvent &ev)
 }
 
 //------------------------------------------------------------------------------
-bool Power::onTick()
-{
-    if (!updatePowerPortStatus())
-        return false;
-
-    updateAdjusterStatus();
-    updatePowerReadings();
-    updateUsbStatus();
-    return true;
-}
-
-//------------------------------------------------------------------------------
 void Power::initPowerInterface()
 {
     // Power Interface
@@ -644,14 +641,26 @@ void Power::initPowerInterface()
 }
 
 //------------------------------------------------------------------------------
-bool Power::updatePowerPortStatus()
+void Power::pollPowerPorts()
 {
-    if (auto outcome = m_device.poll(m_powerStatus); outcome.has_value())
-        return *outcome;
+    Outcome outcome = m_device.poll(m_powerStatus);
+    if (outcome == Outcome::unchanged)
+        return;
 
-    setSwitches(PowerChannelsSP, m_powerStatus.dcOn);
+    bool ok = outcome != Outcome::failed;
+    setSwitches(PowerChannelsSP, m_powerStatus.dcOn, ok);
+    setSwitches(VariableChannelsSP, m_powerStatus.adjustableOn, ok);
 
-    setSwitches(VariableChannelsSP, m_powerStatus.adjustableOn);
+    if (!ok)
+    {
+        DewChannelsSP.setState(IPS_ALERT);
+        DewChannelsSP.apply();
+        DewChannelDutyCycleNP.setState(IPS_ALERT);
+        DewChannelDutyCycleNP.apply();
+        return;
+    }
+
+    bool dutyCycleChanged = false;
 
     for (unsigned channel = 0; channel < m_powerStatus.dewLevel.size(); ++channel)
     {
@@ -665,12 +674,20 @@ bool Power::updatePowerPortStatus()
         // So when the device reports a 0% duty cycle, treat that as "off" and
         // don't clobber the current duty cycle property.
         if (on)
+        {
             DewChannelDutyCycleNP[channel].setValue(level);
+            dutyCycleChanged = true;
+        }
     }
+
     DewChannelsSP.setState(IPS_OK);
     DewChannelsSP.apply();
 
-    return true;
+    if (dutyCycleChanged)
+    {
+        DewChannelDutyCycleNP.setState(IPS_OK);
+        DewChannelDutyCycleNP.apply();
+    }
 }
 
 //------------------------------------------------------------------------------
@@ -686,13 +703,14 @@ bool Power::setDcEnabled(unsigned channel, bool on)
 }
 
 //------------------------------------------------------------------------------
-void Power::updateAdjusterStatus()
+void Power::pollAdjusters()
 {
-    if (auto outcome = m_device.poll(m_adjusterStatus); outcome.has_value())
+    Outcome outcome = m_device.poll(m_adjusterStatus);
+    if (outcome == Outcome::unchanged)
         return;
 
     // updatePowerPortStatus() already updates the adjustable on/off states
-    setNumbers(VariableChannelVoltsNP, m_adjusterStatus.voltage);
+    setNumbers(VariableChannelVoltsNP, m_adjusterStatus.voltage, outcome != Outcome::failed);
 }
 
 //------------------------------------------------------------------------------
@@ -911,7 +929,7 @@ bool Power::SetLEDEnabled(bool enabled)
 }
 
 //------------------------------------------------------------------------------
-void Power::updatePowerReadings()
+void Power::pollPowerReadings()
 {
     struct PowerReadings
     {
@@ -935,10 +953,11 @@ void Power::updatePowerReadings()
     };
 
     PowerReadings info;
-    if (auto outcome = m_device.poll(info); outcome.has_value())
+    Outcome outcome = m_device.poll(info);
+    if (outcome == Outcome::unchanged)
         return;
 
-    setNumbers(PowerSensorsNP, info.values);
+    setNumbers(PowerSensorsNP, info.values, outcome != Outcome::failed);
 }
 
 //------------------------------------------------------------------------------
@@ -1149,19 +1168,16 @@ void Power::updateUsbPowerOnBoot()
 }
 
 //------------------------------------------------------------------------------
-void Power::updateUsbStatus()
+void Power::pollUsb()
 {
-    // TODO: UPB3 code remarks that "USB data may not always be available".
-
     if (m_config.usbPortCount == 0)
         return;
 
     auto outcome = m_device.poll(m_usbStatus);
-    if (outcome.value_or(false) == true)
+    if (outcome == Outcome::unchanged)
         return;
 
-    setSwitches(PI::USBPortSP, m_usbStatus.on, outcome.value_or(true));
-    return;
+    setSwitches(PI::USBPortSP, m_usbStatus.on, outcome != Outcome::failed);
 }
 
 //------------------------------------------------------------------------------
@@ -1264,7 +1280,7 @@ void Focuser::init()
 }
 
 //------------------------------------------------------------------------------
-void Focuser::updateProperties(bool connected)
+void Focuser::update(bool connected)
 {
     FI::updateProperties();
 
@@ -1275,47 +1291,7 @@ void Focuser::updateProperties(bool connected)
 }
 
 //------------------------------------------------------------------------------
-bool Focuser::onSwitch(SwitchEvent &ev)
-{
-    return FI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
-}
-
-//------------------------------------------------------------------------------
-bool Focuser::onNumber(NumberEvent &ev)
-{
-    return processNumberForSettings(ev) ||
-           FI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
-}
-
-//------------------------------------------------------------------------------
-bool Focuser::onTick()
-{
-    updateStepperStatus();
-    return true;
-}
-
-//------------------------------------------------------------------------------
-void Focuser::save(FILE *fp)
-{
-    FI::saveConfigItems(fp);
-}
-
-//------------------------------------------------------------------------------
-void Focuser::updateSettings()
-{
-    std::array<std::uint32_t, kItemCount> settings;
-    auto setting = settings.begin();
-    bool ok = true;
-    ok = m_device.query("SS", *setting++);
-    ok = m_device.query("MSTEP", *setting++) and ok;
-    ok = m_device.query("MCUR", *setting++) and ok;
-    ok = m_device.query("MHLD", *setting++) and ok;
-
-    setNumbers(m_settings, settings, ok);
-}
-
-//------------------------------------------------------------------------------
-void Focuser::updateStepperStatus()
+void Focuser::poll()
 {
     struct StepperStatus
     {
@@ -1333,7 +1309,8 @@ void Focuser::updateStepperStatus()
     };
 
     StepperStatus info;
-    if (auto outcome = m_device.poll(info); outcome.has_value())
+    Outcome outcome = m_device.poll(info);
+    if (outcome != Outcome::changed)
         return;
 
     bool positionChanged = info.position != FocusAbsPosNP[0].getValue();
@@ -1358,6 +1335,25 @@ void Focuser::updateStepperStatus()
         FI::FocusReverseSP[INDI::BaseDevice::INDI_DISABLED].setState(info.isReversed ? ISS_OFF : ISS_ON);
         FI::FocusReverseSP.apply();
     }
+}
+
+//------------------------------------------------------------------------------
+void Focuser::save(FILE *fp)
+{
+    FI::saveConfigItems(fp);
+}
+
+//------------------------------------------------------------------------------
+bool Focuser::onSwitch(SwitchEvent &ev)
+{
+    return FI::processSwitch(ev.deviceName, ev.propertyName, ev.states, ev.names, ev.count);
+}
+
+//------------------------------------------------------------------------------
+bool Focuser::onNumber(NumberEvent &ev)
+{
+    return processNumberForSettings(ev) ||
+           FI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
 }
 
 //------------------------------------------------------------------------------
@@ -1393,8 +1389,6 @@ Weather::Weather(DeviceContext device)
 //------------------------------------------------------------------------------
 IPState Weather::updateWeather()
 {
-    // TODO: UPB3 code remarks that "ES data may not always be available"
-
     struct EnvironmentReadings
     {
         float temperature = 0;
@@ -1412,22 +1406,20 @@ IPState Weather::updateWeather()
     };
 
     EnvironmentReadings info;
-    if (auto outcome = m_device.poll(info); outcome.has_value())
-        return *outcome ? IPS_OK : IPS_ALERT;
+    Outcome outcome = m_device.poll(info);
+    if (outcome == Outcome::unchanged)
+        return IPS_OK;
+    else if (outcome == Outcome::failed || !info.sensorOk)
+        return IPS_ALERT;
 
-    if (info.sensorOk)
-    {
-        WI::setParameterValue("WEATHER_TEMPERATURE", info.temperature);
-        WI::setParameterValue("WEATHER_HUMIDITY",    info.humidity);
-        WI::setParameterValue("WEATHER_DEWPOINT",    info.sensorOk);
+    WI::setParameterValue("WEATHER_TEMPERATURE", info.temperature);
+    WI::setParameterValue("WEATHER_HUMIDITY",    info.humidity);
+    WI::setParameterValue("WEATHER_DEWPOINT",    info.sensorOk);
 
-        if (WI::syncCriticalParameters())
-            WI::critialParametersLP.apply();
-    }
+    if (WI::syncCriticalParameters())
+        WI::critialParametersLP.apply();
 
-    WI::ParametersNP.setState(info.sensorOk ? IPS_OK : IPS_ALERT);
-    WI::ParametersNP.apply();
-    return info.sensorOk ? IPS_OK : IPS_ALERT;
+    return IPS_OK;
 }
 
 //------------------------------------------------------------------------------
@@ -1441,9 +1433,15 @@ void Weather::init()
 }
 
 //------------------------------------------------------------------------------
-void Weather::updateProperties(bool)
+void Weather::update(bool)
 {
     WI::updateProperties();
+}
+
+//------------------------------------------------------------------------------
+void Weather::save(FILE *fp)
+{
+    WI::saveConfigItems(fp);
 }
 
 //------------------------------------------------------------------------------
@@ -1456,12 +1454,6 @@ bool Weather::onSwitch(SwitchEvent &ev)
 bool Weather::onNumber(NumberEvent &ev)
 {
     return WI::processNumber(ev.deviceName, ev.propertyName, ev.values, ev.names, ev.count);
-}
-
-//------------------------------------------------------------------------------
-void Weather::save(FILE *fp)
-{
-    WI::saveConfigItems(fp);
 }
 
 
@@ -1493,7 +1485,7 @@ void System::init()
 }
 
 //------------------------------------------------------------------------------
-void System::updateProperties(bool connected, const std::string &deviceIdentifier)
+void System::update(bool connected, const std::string &deviceIdentifier)
 {
     if (connected)
     {
@@ -1526,9 +1518,30 @@ bool System::onSwitch(SwitchEvent &event)
 }
 
 //------------------------------------------------------------------------------
-void System::onTick()
+void System::poll()
 {
-    updateConsumption();
+    struct PowerConsumption
+    {
+        std::array<float, kConsumptionItemCount> stats = {0};
+        std::string uptime;
+
+        constexpr const char *opcode() { return "PC"; }
+
+        void parse(Parser &in)
+        {
+            // Response: PC:<avgAmps>:<ampHours>:<wattHours>:<uptimeSeconds>
+            in >> stats >> uptime;
+        }
+    };
+
+    PowerConsumption info;
+    Outcome outcome = m_device.poll(info);
+    if (outcome == Outcome::unchanged)
+        return;
+
+    bool ok = outcome != Outcome::failed;
+    setNumbers(m_consumption, info.stats, ok);
+    setText(m_info, info.uptime, ok, kUptime);
 }
 
 //------------------------------------------------------------------------------
@@ -1560,35 +1573,9 @@ void System::updateDeviceInfo(const std::string &deviceIdentifier)
     m_info.setState(IPS_BUSY);
     std::string firmware;
     bool ok = m_device.query("PV", firmware);
-    setText(m_info, firmware, kFirmware, ok);
+    setText(m_info, firmware, ok, kFirmware);
     if (ok)
         LOGF_INFO("Detected firmware %s", firmware.c_str());
-}
-
-//------------------------------------------------------------------------------
-void System::updateConsumption()
-{
-    struct PowerConsumption
-    {
-        std::array<float, kConsumptionItemCount> stats = {0};
-        std::string uptime;
-
-        constexpr const char *opcode() { return "PC"; }
-
-        void parse(Parser &in)
-        {
-            // Response: PC:<avgAmps>:<ampHours>:<wattHours>:<uptimeSeconds>
-            in >> stats >> uptime;
-        }
-    };
-
-    PowerConsumption info;
-    if (auto outcome = m_device.poll(info); outcome.has_value())
-        return;
-
-    setNumbers(m_consumption, info.stats);
-    m_info[kUptime].setText(info.uptime);
-    m_info.apply();
 }
 
 
@@ -1637,7 +1624,6 @@ bool Device::handshake()
     m_setupComplete = false;
     return true;
 }
-
 
 //------------------------------------------------------------------------------
 bool Device::ISNewSwitch(const char * dev, const char * name, ISState * states, char * names[], int n)
@@ -1704,11 +1690,9 @@ void Device::TimerHit()
         return;
     }
 
-    if (m_power.onTick())
-    {
-        m_focuser.onTick();
-        m_system.onTick();
-    }
+    m_power.poll();
+    m_focuser.poll();
+    m_system.poll();
 
     SetTimer(getCurrentPollingPeriod());
 }
@@ -1746,10 +1730,10 @@ bool Device::updateProperties()
 
     bool connected = isConnected();
 
-    m_power.updateProperties(connected);
-    m_focuser.updateProperties(connected);
-    m_weather.updateProperties(connected);
-    m_system.updateProperties(connected, m_deviceId);
+    m_power.update(connected);
+    m_focuser.update(connected);
+    m_weather.update(connected);
+    m_system.update(connected, m_deviceId);
 
     m_setupComplete = isConnected();
 

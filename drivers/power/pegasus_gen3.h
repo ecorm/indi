@@ -280,6 +280,14 @@ class Tty
 };
 
 //-----------------------------------------------------------------------------
+enum class Outcome
+{
+    unchanged,
+    changed,
+    failed
+};
+
+//-----------------------------------------------------------------------------
 class Link
 {
     public:
@@ -337,25 +345,31 @@ class Link
         }
 
         template <typename T>
-        std::optional<bool> poll(T &status)
+        Outcome poll(T &status)
         {
             Message command(status.opcode());
             Message response = request(command);
-            if (!response.ok())
-                return false;
-
             Message &cachedResponse = m_responseCache[command.opcode()];
+
+            if (!response.ok())
+            {
+                cachedResponse.clear();
+                return Outcome::failed;
+            }
+
             if (response == cachedResponse)
-                return true;
+                return Outcome::unchanged;
 
             Parser fields(response);
             fields >> status;
             if (!check(fields))
-                return false;
+            {
+                cachedResponse.clear();
+                return Outcome::failed;
+            }
 
             cachedResponse = std::move(response);
-
-            return std::nullopt;
+            return Outcome::changed;
         }
 
         void forget(const std::string& opcode) { m_responseCache.erase(opcode); }
@@ -427,7 +441,7 @@ class DeviceContext
         bool query(Opcode opcode, T &info) { return m_link->query(std::move(opcode), info); }
 
         template <typename T>
-        std::optional<bool> poll(T &status) { return m_link->poll(status); }
+        Outcome poll(T &status) { return m_link->poll(status); }
 
     private:
         INDI::DefaultDevice *m_base = nullptr;
@@ -503,12 +517,12 @@ class Power : public INDI::PowerInterface
         Power(DeviceContext device, const Config& config);
 
         void init();
-        void updateProperties(bool connected);
+        void update(bool connected);
+        void poll();
         void save(FILE *fp);
         bool onSwitch(SwitchEvent& ev);
         bool onNumber(NumberEvent& ev);
         bool onText(TextEvent& ev);
-        bool onTick();
 
     private:
         struct PowerStatus
@@ -546,14 +560,14 @@ class Power : public INDI::PowerInterface
 
         // Power Interface
         void initPowerInterface();
-        bool updatePowerPortStatus();
+        void pollPowerPorts();
 
         // DC Ports
         bool SetPowerPort(size_t port, bool enabled) override;
         bool setDcEnabled(unsigned channel, bool on);
 
         // Adjustable Ports
-        void updateAdjusterStatus();
+        void pollAdjusters();
         bool SetVariablePort(size_t port, bool enabled, double voltage) override;
         bool setAdjusterVoltage(unsigned channel, unsigned voltage);
         bool setAdjusterEnabled(unsigned int channel, bool enabled);
@@ -570,7 +584,7 @@ class Power : public INDI::PowerInterface
         bool SetLEDEnabled(bool enabled) override;
 
         // Power Readings
-        void updatePowerReadings();
+        void pollPowerReadings();
 
         // Dew Heaters
         void initExtraDewSettings();
@@ -591,7 +605,7 @@ class Power : public INDI::PowerInterface
         // USB Power On Boot
         void initUsbPowerOnBoot();
         void updateUsbPowerOnBoot();
-        void updateUsbStatus();
+        void pollUsb();
         bool processSwitchForUsbPowerOnBoot(SwitchEvent& ev);
 
         Config m_config;
@@ -623,11 +637,11 @@ class Focuser : public INDI::FocuserInterface
         bool SetFocuserBacklashEnabled(bool enabled) override;
 
         void init();
-        void updateProperties(bool connected);
+        void update(bool connected);
+        void poll();
+        void save(FILE *fp);
         bool onSwitch(SwitchEvent& ev);
         bool onNumber(NumberEvent& ev);
-        bool onTick();
-        void save(FILE *fp);
 
     private:
         enum : unsigned { kMaxSpeed, kMicrosteps, kCurrentLimit, kHoldTorque, kItemCount };
@@ -635,8 +649,6 @@ class Focuser : public INDI::FocuserInterface
         // Needed for logging macros
         const char *getDeviceName() const { return m_device.name(); }
 
-        void updateSettings();
-        void updateStepperStatus();
         bool processNumberForSettings(NumberEvent& ev);
 
         INDI::PropertyNumber m_settings{kItemCount};
@@ -652,10 +664,10 @@ class Weather : public INDI::WeatherInterface
         IPState updateWeather() override;
 
         void init();
-        void updateProperties(bool connected);
+        void update(bool connected);
+        void save(FILE *fp);
         bool onSwitch(SwitchEvent& ev);
         bool onNumber(NumberEvent& ev);
-        void save(FILE *fp);
 
     private:
         static constexpr const char *kGroupLabel = "Environment";
@@ -669,9 +681,9 @@ class System
         System(DeviceContext device);
 
         void init();
-        void updateProperties(bool connected, const std::string& deviceIdentifier);
+        void update(bool connected, const std::string& deviceIdentifier);
         bool onSwitch(SwitchEvent& event);
-        void onTick();
+        void poll();
 
     private:
         enum : unsigned { kFirmware, kSerial, kRevision, kUptime, kInfoItemCount };
@@ -681,7 +693,6 @@ class System
         const char *getDeviceName() const { return m_device.name(); }
 
         void updateDeviceInfo(const std::string &deviceIdentifier);
-        void updateConsumption();
 
         static constexpr const char *kDeviceGroupTab = "Device";
         INDI::PropertySwitch m_reboot{1};
