@@ -455,14 +455,19 @@ class DeviceContext
 // ISNewSwitch/ISNewNumber/ISNewText Event Parameter Bundles
 //==============================================================================
 
+//------------------------------------------------------------------------------
 template <typename T>
 class Range
 {
 public:
-    Range(T* data, std::size_t size) : m_data(data), m_size(size) {}
+    Range(T* data, int size) : m_data(data), m_size(size) {}
+
     T* data() { return m_data; }
+
     std::size_t size() const { return m_size; }
+
     T* begin() { return m_data; }
+
     T* end() { return m_data + m_size; }
 
     T& at(std::size_t index)
@@ -477,29 +482,48 @@ private:
     std::size_t m_size = 0;
 };
 
-struct SwitchEvent
+//------------------------------------------------------------------------------
+template <typename T>
+struct Event
 {
-    const char * deviceName = nullptr;
-    const char * propertyName = nullptr;
-    Range<char*> names;
-    Range<ISState> states;
+public:
+    Event(const char *dev, const char *name, T *values, char **names, int n)
+        : m_device(dev),
+          m_name(name),
+          m_values(values),
+          m_keys(names),
+          m_count(n)
+    {}
+
+    const char *device() const { return m_device; }
+
+    const char *name() const { return m_name; }
+
+    Range<T> values() const { return {m_values, m_count}; }
+
+    Range<char*> keys() const { return {m_keys, m_count}; }
+
+    std::size_t size() const { return m_count; }
+
+    int count() const { return m_count; }
+
+    template <typename P>
+    bool matches(const P& property) { return property.isNameMatch(m_name); }
+
+    template <typename P>
+    void update(P &property) { property.update(m_values, m_keys, m_count); }
+
+private:
+    const char * m_device = nullptr;
+    const char * m_name = nullptr;
+    T * m_values = nullptr;
+    char ** m_keys = nullptr;
+    int m_count = 0;
 };
 
-struct NumberEvent
-{
-    const char * deviceName = nullptr;
-    const char * propertyName = nullptr;
-    Range<char*> names;
-    Range<double> numbers;
-};
-
-struct TextEvent
-{
-    const char * deviceName = nullptr;
-    const char * propertyName = nullptr;
-    Range<char*> names;
-    Range<char*> texts;
-};
+using SwitchEvent = Event<ISState>;
+using NumberEvent = Event<double>;
+using TextEvent = Event<char *>;
 
 
 //==============================================================================
