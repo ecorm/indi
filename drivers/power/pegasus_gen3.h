@@ -455,31 +455,50 @@ class DeviceContext
 // ISNewSwitch/ISNewNumber/ISNewText Event Parameter Bundles
 //==============================================================================
 
+template <typename T>
+class Range
+{
+public:
+    Range(T* data, std::size_t size) : m_data(data), m_size(size) {}
+    T* data() { return m_data; }
+    std::size_t size() const { return m_size; }
+    T* begin() { return m_data; }
+    T* end() { return m_data + m_size; }
+
+    T& at(std::size_t index)
+    {
+        if (index > m_size)
+            throw std::out_of_range("PegasusAstro::Range::at");
+        return m_data[index];
+    }
+
+private:
+    T* m_data = nullptr;
+    std::size_t m_size = 0;
+};
+
 struct SwitchEvent
 {
     const char * deviceName = nullptr;
     const char * propertyName = nullptr;
-    ISState * states = nullptr;
-    char ** names = nullptr;
-    int count = 0;
+    Range<char*> names;
+    Range<ISState> states;
 };
 
 struct NumberEvent
 {
     const char * deviceName = nullptr;
     const char * propertyName = nullptr;
-    double * values = nullptr;
-    char ** names = nullptr;
-    int count = 0;
+    Range<char*> names;
+    Range<double> numbers;
 };
 
 struct TextEvent
 {
     const char * deviceName = nullptr;
     const char * propertyName = nullptr;
-    char ** texts = nullptr;
-    char ** names = nullptr;
-    int count = 0;
+    Range<char*> names;
+    Range<char*> texts;
 };
 
 
@@ -530,7 +549,7 @@ class Power : public INDI::PowerInterface
         {
             std::vector<bool> dcOn;
             std::vector<bool> adjustableOn;
-            std::vector<unsigned> dewLevel;
+            std::vector<unsigned> dewLevels;
 
             constexpr const char *opcode() { return "PA"; }
             explicit PowerStatus(const PowerConfig &config);
