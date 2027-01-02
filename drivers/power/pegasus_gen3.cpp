@@ -50,61 +50,109 @@ namespace
 
 //------------------------------------------------------------------------------
 template <typename P>
-void setSwitch(P prop, bool state, unsigned index = 0)
+void setSwitch(P prop, bool state, unsigned index = 0, bool ok = true)
 {
-    prop[index].setState(state ? ISS_ON : ISS_OFF);
-    prop.setState(IPS_OK);
+    if (ok)
+    {
+        if (index >= prop.size())
+            throw std::out_of_range("PegasusAstro::setSwitch - index out of range");
+        prop[index].setState(state ? ISS_ON : ISS_OFF);
+        prop.setState(IPS_OK);
+    }
+    else
+    {
+        prop.setState(IPS_ALERT);
+    }
     prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename Range>
-void setSwitches(P &prop, const Range &states)
+void setSwitches(P &prop, const Range &states, bool ok = true)
 {
-    unsigned i = 0;
-    for (bool state : states)
-        prop[i++].setState(state ? ISS_ON : ISS_OFF);
-    prop.setState(IPS_OK);
+    if (ok)
+    {
+        auto count = std::min(prop.size(), std::size(states));
+        for (unsigned i = 0; i < count; ++i)
+            prop[i].setState(states[i] ? ISS_ON : ISS_OFF);
+        prop.setState(IPS_OK);
+    }
+    else
+    {
+        prop.setState(IPS_ALERT);
+    }
     prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename T>
-void setNumber(P &prop, T value, unsigned index = 0)
+void setNumber(P &prop, T value, unsigned index = 0, bool ok = true)
 {
-    prop[index].setValue(value);
-    prop.setState(IPS_OK);
+    if (ok)
+    {
+        if (index >= prop.size())
+            throw std::out_of_range("PegasusAstro::setSwitch - index out of range");
+        prop[index].setValue(value);
+        prop.setState(IPS_OK);
+    }
+    else
+    {
+        prop.setState(IPS_ALERT);
+    }
     prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename Range>
-void setNumbers(P &prop, const Range &values)
+void setNumbers(P &prop, const Range &values, bool ok = true)
 {
-    unsigned i = 0;
-    for (auto value : values)
-        prop[i++].setValue(value);
-    prop.setState(IPS_OK);
+    if (ok)
+    {
+        auto count = std::min(prop.size(), std::size(values));
+        for (unsigned i = 0; i < count; ++i)
+            prop[i].setValue(values[i]);
+        prop.setState(IPS_OK);
+    }
+    else
+    {
+        prop.setState(IPS_ALERT);
+    }
     prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename T>
-void setText(P &prop, const T &text, unsigned index = 0)
+void setText(P &prop, const T &text, unsigned index = 0, bool ok = true)
 {
-    prop[index].setText(text);
-    prop.setState(IPS_OK);
+    if (ok)
+    {
+        if (index >= prop.size())
+            throw std::out_of_range("PegasusAstro::setSwitch - index out of range");
+        prop[index].setText(text);
+        prop.setState(IPS_OK);
+    }
+    else
+    {
+        prop.setState(IPS_ALERT);
+    }
     prop.apply();
 }
 
 //------------------------------------------------------------------------------
 template <typename P, typename Range>
-void setTexts(P &prop, const Range &texts)
+void setTexts(P &prop, const Range &texts, bool ok = true)
 {
-    unsigned i = 0;
-    for (const auto &text : texts)
-        prop[i++].setText(text);
-    prop.setState(IPS_OK);
+    if (ok)
+    {
+        auto count = std::min(prop.size(), std::size(texts));
+        for (unsigned i = 0; i < count; ++i)
+            prop[i].setValue(texts[i]);
+        prop.setState(IPS_OK);
+    }
+    else
+    {
+        prop.setState(IPS_ALERT);
+    }
     prop.apply();
 }
 
@@ -922,10 +970,7 @@ void Power::updateAutoDewSettings()
     {
         unsigned globalAggressiveness = 0;
         bool ok = m_device.query("DA", globalAggressiveness);
-        if (ok)
-            m_globalAutoDewAggr[0].setValue(globalAggressiveness);
-        m_globalAutoDewAggr.setState(ok ? IPS_OK : IPS_ALERT);
-        m_globalAutoDewAggr.apply();
+        setNumber(m_globalAutoDewAggr, globalAggressiveness, ok);
     }
 
     {
@@ -958,38 +1003,31 @@ bool Power::processNumberForAutoDew(NumberEvent &ev)
     // Auto Dew Aggressiveness (Global)
     if (m_globalAutoDewAggr.isNameMatch(ev.propertyName))
     {
-        // Setting the global level also sets the per-channel levels, all
-        // stored in FRAM.
+        // The device stores the aggressiveness in its FRAM.
         unsigned aggressiveness = ev.values[0];
-        if (m_device.control("DA", aggressiveness))
-        {
-            // The device stores the aggressiveness in its FRAM.
-            m_globalAutoDewAggr[0].setValue(aggressiveness);
-            m_globalAutoDewAggr.setState(IPS_OK);
+        bool ok = m_device.control("DA", aggressiveness);
+        setNumber(m_globalAutoDewAggr, aggressiveness, ok);
 
-            // Setting the global level also sets the per-channel levels in the
-            // device, all stored in FRAM.
+        if (ok)
+        {
+            // Setting the global level also sets the per-channel levels, all
+            // stored in FRAM.
             for (unsigned channel = 0; channel < m_config.dewHeaterCount; ++channel)
                 m_perPortAutoDewAggr[channel].setValue(aggressiveness);
             m_perPortAutoDewAggr.setState(IPS_OK);
             m_perPortAutoDewAggr.apply();
         }
-        else
-        {
-            m_globalAutoDewAggr.setState(IPS_ALERT);
-        }
-        m_globalAutoDewAggr.apply();
+
         return true;
     }
 
     // Auto Dew Aggressiveness per Port
     if (m_perPortAutoDewAggr.isNameMatch(ev.propertyName))
     {
-        if (ev.count < int(m_config.dewHeaterCount))
-            return true;
-
+        unsigned count = std::min(std::size_t(ev.count), m_perPortAutoDewAggr.size());
         bool ok = true;
-        for (unsigned channel = 0; channel < m_config.dewHeaterCount; ++channel)
+
+        for (unsigned channel = 0; channel < count; ++channel)
         {
             // The device stores the aggressiveness in its FRAM.
             unsigned aggressiveness = ev.values[channel];
@@ -1041,12 +1079,7 @@ void Power::updatePwm()
 {
     unsigned frequency = 0;
     bool ok = m_device.query("AFREQ", frequency);
-
-    if (ok)
-        m_pwmFrequency[0].setValue(frequency);
-
-    m_pwmFrequency.setState(ok ? IPS_OK : IPS_ALERT);
-    m_pwmFrequency.apply();
+    setNumber(m_pwmFrequency, frequency, ok);
 }
 
 //------------------------------------------------------------------------------
@@ -1055,12 +1088,12 @@ bool Power::processNumberForPwmFreq(NumberEvent &ev)
     if (!m_pwmFrequency.isNameMatch(ev.propertyName))
         return false;
 
+    if (ev.count < 1)
+        return true;
+
     unsigned frequency = ev.values[0];
     bool ok = m_device.control("AFREQ", frequency);
-    if (ok)
-        m_pwmFrequency[0].setValue(frequency);
-    m_pwmFrequency.setState(ok ? IPS_OK : IPS_ALERT);
-    m_pwmFrequency.apply();
+    setNumber(m_pwmFrequency, frequency, ok);
     return true;
 }
 
@@ -1112,12 +1145,7 @@ void Power::updateUsbPowerOnBoot()
 
     UsbPowerOnBoot info(m_config);
     bool ok = m_device.query(info);
-
-    if (ok)
-        setSwitches(m_usbPowerOnBoot, info.on);
-    else
-        m_usbPowerOnBoot.setState(IPS_ALERT);
-    m_usbPowerOnBoot.apply();
+    setSwitches(m_usbPowerOnBoot, info.on, ok);
 }
 
 //------------------------------------------------------------------------------
@@ -1128,10 +1156,11 @@ void Power::updateUsbStatus()
     if (m_config.usbPortCount == 0)
         return;
 
-    if (auto outcome = m_device.poll(m_usbStatus); outcome.has_value())
+    auto outcome = m_device.poll(m_usbStatus);
+    if (outcome.value_or(false) == true)
         return;
 
-    setSwitches(PI::USBPortSP, m_usbStatus.on);
+    setSwitches(PI::USBPortSP, m_usbStatus.on, outcome.value_or(true));
     return;
 }
 
@@ -1282,11 +1311,7 @@ void Focuser::updateSettings()
     ok = m_device.query("MCUR", *setting++) and ok;
     ok = m_device.query("MHLD", *setting++) and ok;
 
-    if (ok)
-        setNumbers(m_settings, settings);
-    else
-        m_settings.setState(IPS_ALERT);
-    m_settings.apply();
+    setNumbers(m_settings, settings, ok);
 }
 
 //------------------------------------------------------------------------------
@@ -1533,16 +1558,11 @@ void System::updateDeviceInfo(const std::string &deviceIdentifier)
     // Firmware
     // Response: PV:<version>
     m_info.setState(IPS_BUSY);
-    std::string version;
-    bool ok = m_device.query("PV", version);
+    std::string firmware;
+    bool ok = m_device.query("PV", firmware);
+    setText(m_info, firmware, kFirmware, ok);
     if (ok)
-    {
-        LOGF_INFO("Detected firmware %s", version.c_str());
-        m_info[kFirmware].setText(version);
-    }
-
-    m_info.setState(ok ? IPS_OK : IPS_ALERT);
-    m_info.apply();
+        LOGF_INFO("Detected firmware %s", firmware.c_str());
 }
 
 //------------------------------------------------------------------------------
