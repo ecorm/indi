@@ -37,6 +37,7 @@
 #include <vector>
 
 #include "defaultdevice.h"
+#include "connectionplugins/connectionserial.h"
 #include "indicom.h"
 #include "indifocuserinterface.h"
 #include "indipowerinterface.h"
@@ -764,7 +765,7 @@ class Device : public INDI::DefaultDevice
         ContextProvider m_contextProvider;
         std::optional<Tty> m_tty;
         Link m_link;
-        Connection::Serial *m_serialConnection = nullptr;
+        std::optional<Connection::Serial> m_serialConnection;
         bool m_setupComplete = false;
 
         Power m_power;

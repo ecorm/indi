@@ -35,7 +35,6 @@
 
 #include <termios.h>
 
-#include "connectionplugins/connectionserial.h"
 #include "indilogger.h"
 
 namespace PegasusAstro
@@ -1712,13 +1711,12 @@ bool Device::initProperties()
     m_system.init();
 
     // Serial Connection
-    // TODO: Who deletes m_serialConnection?
-    m_serialConnection = new Connection::Serial(this);
+    m_serialConnection.emplace(this);
     m_serialConnection->registerHandshake([&]()
     {
         return handshake();
     });
-    registerConnection(m_serialConnection);
+    registerConnection(&m_serialConnection.value());
 
     return true;
 }
